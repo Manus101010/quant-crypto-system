@@ -193,6 +193,9 @@ def run_due() -> list[str]:
             import trade_digest
             msg, recs = trade_digest.prepare()
             ok = telegram.send_message(msg) if msg else True
+            log.info("digest %s: %d trade(s), %d skipped, sent=%s", dkey,
+                     sum(1 for r in recs if r[0] == "plan"), sum(1 for r in recs if r[0] == "skip"),
+                     ok if msg else "nothing to send")
             if ok or not telegram.is_configured():
                 trade_digest.commit(recs)            # plans saved only once delivered
                 tdb.set_state(dkey, dslot.isoformat())

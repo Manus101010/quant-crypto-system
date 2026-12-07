@@ -256,7 +256,7 @@ def update_open_trades(notify: bool = True) -> dict:
             if patch.get("_partial_taken"):
                 _maybe_partial_msg(t)
             _maybe_nudge_trail(t, patch)
-    return {"open": len(open_trades) - closed, "closed": closed}
+    return {"open": len(trades) - closed, "closed": closed}
 
 
 _H1_MAX = 1000     # 1h candles fetched at most (~41 days back)
