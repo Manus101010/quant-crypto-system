@@ -192,16 +192,17 @@ def run_due() -> list[str]:
         try:
             import trade_digest
             msg, recs = trade_digest.prepare()
-            ok = telegram.send_message(msg) if msg else True
-            log.info("digest %s: %d trade(s), %d skipped, sent=%s", dkey,
+            # Mark the slot first: whatever happens after the send, this slot never
+            # sends twice. Only a definite send failure clears it for a retry.
+            tdb.set_state(dkey, dslot.isoformat())
+            status = trade_digest.deliver(msg, recs)
+            log.info("digest %s: %d trade(s), %d skipped, status=%s", dkey,
                      sum(1 for r in recs if r[0] == "plan"), sum(1 for r in recs if r[0] == "skip"),
-                     ok if msg else "nothing to send")
-            if ok or not telegram.is_configured():
-                trade_digest.commit(recs)            # plans saved only once delivered
-                tdb.set_state(dkey, dslot.isoformat())
-                ran.append("digest")
+                     status)
+            if status in ("failed", "claim_failed"):
+                tdb.delete_state(dkey)              # nothing went out: retry next poll
             else:
-                log.error("digest: Telegram send failed, will retry next poll")
+                ran.append("digest")
         except Exception as exc:                      # noqa: BLE001
             log.error("digest failed — %s", exc)
     slot = _brief_due()
@@ -213,9 +214,11 @@ def run_due() -> list[str]:
             # 7am: new trades go inside the brief (one message, not two). If the send
             # fails their plans are not saved, so the 3:30pm message picks them up.
             dmsg, recs = trade_digest.prepare(header="New trades")
-            ok = telegram.send_message(morning_brief.build_brief(new_trades=dmsg))
-            if dmsg and (ok or not telegram.is_configured()):
-                trade_digest.commit(recs)
+            brief = morning_brief.build_brief(new_trades=dmsg)
+            # Plans are saved before the send (deliver), so a failure after the brief
+            # goes out can't make the 3:30pm message repeat these trades.
+            status = trade_digest.deliver(brief, recs if dmsg else [r for r in recs if r[0] != "plan"])
+            log.info("brief: status=%s, %d new trade(s)", status, sum(1 for r in recs if r[0] == "plan"))
             ran.append("brief")
         except Exception as exc:                      # noqa: BLE001
             log.error("brief failed — %s", exc)
