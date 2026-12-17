@@ -138,7 +138,7 @@ def build(now: dt.datetime | None = None, *, prices: dict | None = None, save: b
 
 
 def commit(recs: list[tuple]) -> None:
-    """Save plans and skips. Call only AFTER the message was delivered."""
+    """Save plans and skips. Use deliver() to send; it saves plans before the send."""
     for kind, tid, payload in recs:
         if kind == "plan":
             tdb.set_state(f"plan:{tid}", payload)
@@ -148,6 +148,60 @@ def commit(recs: list[tuple]) -> None:
                 tdb.set_outcome(tid, {"outcome": "skipped"})
             except Exception as exc:              # noqa: BLE001
                 log.warning("digest: could not mark #%s skipped (%s)", tid, exc)
+
+
+def _release(recs: list[tuple]) -> None:
+    for kind, tid, _ in recs:
+        if kind == "plan":
+            try:
+                tdb.delete_state(f"plan:{tid}")
+            except Exception as exc:              # noqa: BLE001
+                log.error("digest: could not release plan #%s (%s): it will not be resent", tid, exc)
+
+
+def deliver(msg: str, recs: list[tuple], send=None) -> str:
+    """Send a trade message so each trade goes out at most once.
+
+    The plans are saved BEFORE the send. That way a crash or a database error after the
+    message has gone out can never resend the same trades at a new price on the next poll.
+    Only a send that definitely failed releases them for a retry; a send that may have
+    reached Telegram (timeout) keeps them, because a missed message is safer than the same
+    trade twice with different numbers. Skips are saved after a successful send.
+    Returns "ok", "failed", "unknown", "empty" or "claim_failed"."""
+    if not msg:
+        commit(recs)                              # only skips, nothing to send
+        return "empty"
+    plans = [r for r in recs if r[0] == "plan"]
+    try:
+        commit(plans)
+    except Exception as exc:                      # noqa: BLE001
+        log.error("digest: could not save plans before sending (%s): not sending", exc)
+        _release(plans)
+        return "claim_failed"
+    if send is None:
+        from utils import telegram
+        if not telegram.is_configured():
+            commit([r for r in recs if r[0] != "plan"])
+            return "ok"
+        send = telegram.send_message_status
+    status = send(msg)
+    if status == "failed":
+        _release(plans)
+        log.error("digest: Telegram send failed, will retry next poll")
+    else:
+        if status == "unknown":
+            log.error("digest: delivery unknown, NOT resending (%d trade(s) kept as sent)", len(plans))
+            try:                                  # a short notice with no prices is safe to repeat
+                from utils import telegram
+                telegram.send_message("⚠️ A trade message may not have arrived. Send /open to see "
+                                      "the trades it held.")
+            except Exception:                     # noqa: BLE001
+                pass
+        try:
+            commit([r for r in recs if r[0] != "plan"])
+        except Exception as exc:                  # noqa: BLE001
+            log.warning("digest: could not save skips (%s)", exc)
+    return status
 
 
 def prepare(now: dt.datetime | None = None, *, prices: dict | None = None,
@@ -192,7 +246,7 @@ def prepare(now: dt.datetime | None = None, *, prices: dict | None = None,
     body = "\n\n".join(cards)
     tail = []
     if skipped:
-        tail.append("Skipped (price already through the stop or target since 11am): "
+        tail.append("Skipped (price already through the stop or target since the signal): "
                     + ", ".join(skipped))
     tail.append("Took one? Send /took COIN.")
     return "\n\n".join(x for x in ["\n".join(head), body, "\n".join(tail)] if x), recs

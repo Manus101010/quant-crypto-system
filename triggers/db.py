@@ -342,6 +342,11 @@ def set_state(key: str, value: str) -> None:
                     (key, value, datetime.utcnow().isoformat()))
 
 
+def delete_state(key: str) -> None:
+    with _conn() as con:
+        con.execute("DELETE FROM app_state WHERE key = ?", (key,))
+
+
 def get_triggers_since(iso_cutoff: str, statuses=("fired", "invalidated", "expired")) -> list[dict]:
     """Triggers that changed to one of `statuses` since `iso_cutoff` (for the brief)."""
     qmarks = ",".join("?" * len(statuses))
@@ -385,3 +390,4 @@ if _SU and _SK:
     set_outcome = _supa.set_outcome
     get_state = _supa.get_state
     set_state = _supa.set_state
+    delete_state = _supa.delete_state

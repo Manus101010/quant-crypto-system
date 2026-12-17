@@ -81,7 +81,7 @@ def send_message(text: str, *, parse_mode: str = "HTML",
             return False
         return True
     except Exception as exc:                       # noqa: BLE001 — never raise into caller
-        log.warning("telegram: send failed — %s", exc)
+        log.warning("telegram: send failed — %s", _safe(exc))
         return False
 
 
@@ -90,6 +90,66 @@ def _strip_tags(text: str) -> str:
     so a message that failed HTML parsing still reads cleanly as plain text."""
     import re, html
     return html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", text))
+
+
+def _safe(exc) -> str:
+    """Exception text with the bot token removed (requests puts the URL in it)."""
+    txt = str(exc)
+    return txt.replace(TELEGRAM_BOT_TOKEN, "<token>") if TELEGRAM_BOT_TOKEN else txt
+
+
+def _failed_or_unknown(exc: Exception) -> str:
+    """"failed" only when the request can't have reached Telegram (no connection was
+    made); anything else (read timeout, connection dropped mid reply) is "unknown"."""
+    txt = str(exc)
+    if isinstance(exc, requests.exceptions.ConnectTimeout) or any(
+            k in txt for k in ("NewConnectionError", "NameResolutionError", "Failed to resolve",
+                               "Name or service not known", "Connection refused")):
+        log.warning("telegram: could not connect — %s", _safe(exc))
+        return "failed"
+    log.warning("telegram: delivery unknown — %s", _safe(exc))
+    return "unknown"
+
+
+def send_message_status(text: str, *, parse_mode: str = "HTML",
+                        disable_preview: bool = True) -> str:
+    """Send once and say what happened: "ok" (delivered), "failed" (definitely not
+    delivered, safe to retry) or "unknown" (the request may have reached Telegram, e.g. a
+    read timeout, so a retry could send it twice). Never raises. Used where a repeat
+    would be harmful (trade messages), so the caller can avoid a double send."""
+    if not is_configured():
+        return "failed"
+    if len(text) > 4000:
+        results = [send_message_status(p, parse_mode=parse_mode, disable_preview=disable_preview)
+                   for p in split_text(text)]
+        if all(r == "ok" for r in results):
+            return "ok"
+        if all(r == "failed" for r in results):
+            return "failed"
+        return "unknown"                      # part delivered: never resend the whole thing
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": parse_mode,
+               "disable_web_page_preview": disable_preview}
+    try:
+        r = requests.post(url, json=payload, timeout=_TIMEOUT)
+    except Exception as exc:                       # noqa: BLE001
+        return _failed_or_unknown(exc)
+    if r.status_code == 200:
+        return "ok"
+    log.warning("telegram: sendMessage %d — %s", r.status_code, r.text[:200])
+    if r.status_code == 400 and parse_mode:      # HTML parse error: one plain text retry
+        try:
+            r2 = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": _strip_tags(text),
+                                          "disable_web_page_preview": disable_preview},
+                               timeout=_TIMEOUT)
+        except Exception as exc:                   # noqa: BLE001
+            return _failed_or_unknown(exc)
+        if r2.status_code == 200:
+            return "ok"
+        return "unknown" if r2.status_code >= 500 else "failed"
+    if r.status_code >= 500:                     # a 502/504 can still have delivered it
+        return "unknown"
+    return "failed"
 
 
 def send_test() -> bool:

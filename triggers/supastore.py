@@ -177,6 +177,10 @@ def set_state(key, value) -> None:
                                     "updated_at": datetime.utcnow().isoformat()}).execute()
 
 
+def delete_state(key) -> None:
+    _c().table("app_state").delete().eq("key", key).execute()
+
+
 # ── Watchlist ─────────────────────────────────────────────────────────────────
 def add_watch(symbol, note=None) -> None:
     _c().table("watchlist").upsert(
