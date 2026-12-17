@@ -217,7 +217,11 @@ def run_due() -> list[str]:
             brief = morning_brief.build_brief(new_trades=dmsg)
             # Plans are saved before the send (deliver), so a failure after the brief
             # goes out can't make the 3:30pm message repeat these trades.
-            status = trade_digest.deliver(brief, recs if dmsg else [r for r in recs if r[0] != "plan"])
+            status = trade_digest.deliver(brief, recs)
+            if status == "claim_failed":
+                # Could not save the plans: send the brief without the trades so the
+                # morning brief still arrives; the trades stay pending for 3:30pm.
+                status = trade_digest.deliver(morning_brief.build_brief(new_trades=""), [])
             log.info("brief: status=%s, %d new trade(s)", status, sum(1 for r in recs if r[0] == "plan"))
             ran.append("brief")
         except Exception as exc:                      # noqa: BLE001

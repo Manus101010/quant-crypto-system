@@ -81,7 +81,7 @@ def send_message(text: str, *, parse_mode: str = "HTML",
             return False
         return True
     except Exception as exc:                       # noqa: BLE001 — never raise into caller
-        log.warning("telegram: send failed — %s", exc)
+        log.warning("telegram: send failed — %s", _safe(exc))
         return False
 
 
@@ -92,6 +92,12 @@ def _strip_tags(text: str) -> str:
     return html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", text))
 
 
+def _safe(exc) -> str:
+    """Exception text with the bot token removed (requests puts the URL in it)."""
+    txt = str(exc)
+    return txt.replace(TELEGRAM_BOT_TOKEN, "<token>") if TELEGRAM_BOT_TOKEN else txt
+
+
 def _failed_or_unknown(exc: Exception) -> str:
     """"failed" only when the request can't have reached Telegram (no connection was
     made); anything else (read timeout, connection dropped mid reply) is "unknown"."""
@@ -99,9 +105,9 @@ def _failed_or_unknown(exc: Exception) -> str:
     if isinstance(exc, requests.exceptions.ConnectTimeout) or any(
             k in txt for k in ("NewConnectionError", "NameResolutionError", "Failed to resolve",
                                "Name or service not known", "Connection refused")):
-        log.warning("telegram: could not connect — %s", exc)
+        log.warning("telegram: could not connect — %s", _safe(exc))
         return "failed"
-    log.warning("telegram: delivery unknown — %s", exc)
+    log.warning("telegram: delivery unknown — %s", _safe(exc))
     return "unknown"
 
 
@@ -138,7 +144,11 @@ def send_message_status(text: str, *, parse_mode: str = "HTML",
                                timeout=_TIMEOUT)
         except Exception as exc:                   # noqa: BLE001
             return _failed_or_unknown(exc)
-        return "ok" if r2.status_code == 200 else "failed"
+        if r2.status_code == 200:
+            return "ok"
+        return "unknown" if r2.status_code >= 500 else "failed"
+    if r.status_code >= 500:                     # a 502/504 can still have delivered it
+        return "unknown"
     return "failed"
 
 

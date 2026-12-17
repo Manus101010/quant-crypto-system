@@ -191,6 +191,12 @@ def deliver(msg: str, recs: list[tuple], send=None) -> str:
     else:
         if status == "unknown":
             log.error("digest: delivery unknown, NOT resending (%d trade(s) kept as sent)", len(plans))
+            try:                                  # a short notice with no prices is safe to repeat
+                from utils import telegram
+                telegram.send_message("⚠️ A trade message may not have arrived. Send /open to see "
+                                      "the trades it held.")
+            except Exception:                     # noqa: BLE001
+                pass
         try:
             commit([r for r in recs if r[0] != "plan"])
         except Exception as exc:                  # noqa: BLE001

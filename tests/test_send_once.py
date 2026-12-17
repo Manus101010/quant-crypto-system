@@ -114,3 +114,43 @@ def test_telegram_status_split():
     assert telegram._failed_or_unknown(requests.exceptions.ReadTimeout("x")) == "unknown"
     assert telegram._failed_or_unknown(requests.exceptions.ConnectionError(
         "Connection aborted, RemoteDisconnected")) == "unknown"
+
+
+def test_brief_still_goes_out_when_plans_cannot_be_saved(store, monkeypatch):
+    from triggers import autoscan
+    import morning_brief
+    def set_state(k, v):                             # brief marker saves, plans can't
+        if k.startswith("plan:"):
+            raise RuntimeError("db down")
+        store.d[k] = v
+    monkeypatch.setattr(autoscan.tdb, "set_state", set_state)
+    monkeypatch.setattr(autoscan, "_digest_due", lambda now=None: None)
+    monkeypatch.setattr(autoscan, "_brief_due", lambda: dt.datetime(2026, 12, 17, 20, 0))
+    monkeypatch.setattr(autoscan, "due", lambda: [])
+    monkeypatch.setattr(td, "prepare", lambda header=None: ("TRADES", RECS))
+    monkeypatch.setattr(morning_brief, "build_brief", lambda new_trades="": f"brief[{new_trades}]")
+    monkeypatch.setattr(telegram, "is_configured", lambda: True)
+    sent = []
+    monkeypatch.setattr(telegram, "send_message_status", lambda m: sent.append(m) or "ok")
+    autoscan.run_due()
+    assert sent == ["brief[]"] and "plan:5" not in store.d                       # brief arrived, trades held for 3:30pm
+
+
+def test_5xx_counts_as_unknown_and_token_is_scrubbed(monkeypatch):
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, ""
+    monkeypatch.setattr(telegram, "is_configured", lambda: True)
+    monkeypatch.setattr(telegram, "TELEGRAM_BOT_TOKEN", "SECRET123")
+    monkeypatch.setattr(telegram.requests, "post", lambda *a, **k: R(502))
+    assert telegram.send_message_status("x") == "unknown"
+    monkeypatch.setattr(telegram.requests, "post", lambda *a, **k: R(429))
+    assert telegram.send_message_status("x") == "failed"
+    assert "SECRET123" not in telegram._safe(Exception("https://api.telegram.org/botSECRET123/send"))
+
+
+def test_unknown_sends_a_price_free_notice(store, monkeypatch):
+    notes = []
+    monkeypatch.setattr(telegram, "send_message", lambda m, **k: notes.append(m) or True)
+    td.deliver("msg", RECS, send=lambda m: "unknown")
+    assert len(notes) == 1 and "/open" in notes[0]
