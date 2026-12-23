@@ -439,6 +439,11 @@ def run_scan_and_arm(universe_size: int = 100, top_n: int = 10,
     if longs_regime_blocked:
         eligible = [r for r in eligible if r["_plan"]["direction"] == "short"]
     top = _diversify(eligible, n_arm, max_per_setup) if n_arm > 0 else []
+    # Sentinel's arm stage (agents/team.py): Dusk and Ricochet signals are checked by the
+    # checker before they are armed (stop side and band, regime, switched off). Fails open.
+    if top:
+        from agents.team import vet_arms
+        top = vet_arms(top)
 
     # Verdict per open trade from THIS scan: still in a validated setup (same
     # direction) → hold with confidence; gone → review the position.

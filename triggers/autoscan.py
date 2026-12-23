@@ -302,6 +302,35 @@ def _grid_section() -> tuple[str, list]:
         return "", []
 
 
+def _legacy_sections(header: str | None = None) -> tuple:
+    """The pre-team path (trade_digest.prepare + grid_ideas.section): the fallback when the
+    team itself fails, so a message always goes out."""
+    import trade_digest
+    grid, gideas = _grid_section()                # built first: trade prices stay freshest
+    msg, recs = trade_digest.prepare(header=header) if header else trade_digest.prepare()
+    return msg, recs, grid, gideas
+
+
+def _sections(header: str | None = None) -> tuple:
+    """(trade text, recs, grid text, grid ideas) from the agent team. If the controller
+    itself raises (each agent is already isolated inside it), the pre-team path runs."""
+    try:
+        from agents import team
+        c = team.compose(header=header) if header else team.compose()
+        return c.trades, c.recs, c.grid, c.grid_ideas
+    except Exception as exc:                      # noqa: BLE001
+        log.error("agent team failed, using the pre-team message path — %s", exc)
+        try:                                      # one notice a day
+            day = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+            if not tdb.get_state(f"team:fail_notice:{day}"):
+                tdb.set_state(f"team:fail_notice:{day}", "1")
+                telegram.send_message("⚠️ The agent team failed; trade messages today are built "
+                                      "by the old path (no Sentinel). Tell Claude.")
+        except Exception:                         # noqa: BLE001
+            pass
+        return _legacy_sections(header)
+
+
 def _grid_sent(ideas: list, status: str) -> None:
     try:
         from desk import grid_ideas
@@ -323,8 +352,9 @@ def run_due() -> list[str]:
         dkey, dslot = due_d
         try:
             import trade_digest
-            grid, gideas = _grid_section()            # built first: trade prices stay freshest
-            msg, recs = trade_digest.prepare()        # backtest trades first, then grid ideas
+            # The agent team (agents/team.py): specialists -> Sentinel -> Herald. Grid
+            # agents hunt first so the trade prices stay freshest; trades lead the message.
+            msg, recs, grid, gideas = _sections()
             msg = "\n\n".join(x for x in (msg, grid) if x)
             # Mark the slot first: whatever happens after the send, this slot never
             # sends twice. Only a definite send failure clears it for a retry.
@@ -348,8 +378,7 @@ def run_due() -> list[str]:
             import trade_digest
             # 7am: new trades go inside the brief (one message, not two). If the send
             # fails their plans are not saved, so the 3:30pm message picks them up.
-            grid, gideas = _grid_section()
-            dmsg, recs = trade_digest.prepare(header="New trades")
+            dmsg, recs, grid, gideas = _sections(header="New trades")
             brief = morning_brief.build_brief(new_trades=dmsg, grid=grid)
             # Plans are saved before the send (deliver), so a failure after the brief
             # goes out can't make the 3:30pm message repeat these trades.

@@ -227,26 +227,54 @@ def prepare(now: dt.datetime | None = None, *, prices: dict | None = None,
     for t in rows:
         coin = t["symbol"].replace("-USD", "")
         px = (prices or {}).get(t["symbol"]) if prices is not None else _live_price(t["symbol"])
-        try:
-            age_h = (now - dt.datetime.fromisoformat(str(t.get("fired_at"))[:19])).total_seconds() / 3600
-        except (TypeError, ValueError):
-            age_h = 0.0
-        plan = plan_for(t, px) if px and age_h <= MAX_AGE_H else None
+        plan = plan_for(t, px) if px and age_hours(t, now) <= MAX_AGE_H else None
         if not plan:
             skipped.append(coin)
             recs.append(("skip", t["id"], None))
             continue
-        pos = planned_position(plan["entry"], plan["stop"]) if planned_position else None
-        size = f"${pos['margin']:.0f} margin at {pos['leverage']}x" if pos else "your normal size"
-        trail = f" · Trailing stop {_p(plan['trail'])}" if plan.get("trail") else ""
-        tf = " (4h setup)" if t.get("setup_label") == DS4 else ""
-        cards.append(
-            f"🔴 <b>Short {coin}</b>{tf}\n"
-            f"Entry {_p(plan['entry'])} · Stop {_p(plan['stop'])} · Take profit {_p(plan['target'])}{trail}\n"
-            f"{size}, Isolated. Close after {plan['max_hold']} days if still open.")
-        recs.append(("plan", t["id"], json.dumps({**plan, "at": now.isoformat()})))
-    if not cards and not skipped:
-        return "", recs
+        cards.append(card(t, plan, planned_position))
+        recs.append(("plan", t["id"], plan_payload(plan, now)))
+    return wrap(cards, skipped, header), recs
+
+
+def age_hours(t: dict, now: dt.datetime) -> float:
+    """Hours since the trigger fired (0 when the time cannot be read, as before)."""
+    try:
+        return (now - dt.datetime.fromisoformat(str(t.get("fired_at"))[:19])).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def plan_payload(plan: dict, now: dt.datetime) -> str:
+    """The app_state plan:<id> value (with_plan reads it back)."""
+    return json.dumps({**plan, "at": now.isoformat()})
+
+
+def card(t: dict, plan: dict, planned_position=None, *, title: str | None = None,
+         notes: tuple = ()) -> str:
+    """One trade card. `title` replaces "Short COIN" (agents/herald.py: "Dusk · Short ZEC");
+    `notes` are extra lines (Sentinel warnings), added after the sizing line."""
+    coin = t["symbol"].replace("-USD", "")
+    if planned_position is None:
+        try:
+            from triggers.outcomes import planned_position
+        except Exception:                        # noqa: BLE001
+            planned_position = None
+    pos = planned_position(plan["entry"], plan["stop"]) if planned_position else None
+    size = f"${pos['margin']:.0f} margin at {pos['leverage']}x" if pos else "your normal size"
+    trail = f" · Trailing stop {_p(plan['trail'])}" if plan.get("trail") else ""
+    tf = " (4h setup)" if t.get("setup_label") == DS4 else ""
+    lines = [f"🔴 <b>{title or 'Short ' + coin}</b>{tf}",
+             f"Entry {_p(plan['entry'])} · Stop {_p(plan['stop'])} · Take profit {_p(plan['target'])}{trail}",
+             f"{size}, Isolated. Close after {plan['max_hold']} days if still open."]
+    return "\n".join(lines + [n for n in notes if n])
+
+
+def wrap(cards: list[str], skipped: list[str], header: str = "Today's trades",
+         held: list[str] | None = None) -> str:
+    """The trade section around the cards. `held`: lines for ideas the checker held back."""
+    if not cards and not skipped and not held:
+        return ""
     head = [f"📋 <b>{header}</b> ({len(cards)})"]
     if cards:
         head.append("Place each once on Bybit: Derivatives, USDT perpetual, Sell / Short, Limit at "
@@ -257,8 +285,10 @@ def prepare(now: dt.datetime | None = None, *, prices: dict | None = None,
     if skipped:
         tail.append("Skipped (price already through the stop or target since the signal): "
                     + ", ".join(skipped))
+    if held:
+        tail.append("Held back by Sentinel (the checker): " + "; ".join(held))
     tail.append("Took one? Send /took COIN.")
-    return "\n\n".join(x for x in ["\n".join(head), body, "\n".join(tail)] if x), recs
+    return "\n\n".join(x for x in ["\n".join(head), body, "\n".join(tail)] if x)
 
 
 def with_plan(t: dict) -> dict:

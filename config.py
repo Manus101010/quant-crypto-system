@@ -182,6 +182,10 @@ FIRE_CAP_PER_DIR_PER_DAY = 3
 # always left for the daily setups. None = no separate limit.
 DS4_LABEL = "Distribution Short 4h"
 DS4_MAX_SHORTS_PER_DAY = 2
+# Agent team (agents/, docs/AGENTS_TEAM.md): agents switched off BY HAND, e.g. the secret
+# AGENTS_OFF="Tailwind,Tipover" (or app_state agents:off = ["Tailwind"]). Sentinel never
+# switches an agent off by itself; a bad track record only marks its ideas paper only.
+AGENTS_OFF: set = {s.strip() for s in str(_secret("AGENTS_OFF") or "").split(",") if s.strip()}
 ENTRY_MAX_SLIP_PCT = 0.3       # don't chase more than this past the signal price
 # Round-trip fees (entry + stop, taker) as % of the position, added to the stop
 # distance with ENTRY_MAX_SLIP_PCT when choosing leverage, so the WORST allowed
