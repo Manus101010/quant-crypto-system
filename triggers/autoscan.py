@@ -201,6 +201,65 @@ def _ds4_due(now_utc=None):
     return None if (last and last >= slot.isoformat()) else slot
 
 
+DS4_EARLY_MAX_MIN = 20      # pre-run only within 20 min of the 4h close (message <= ~25 min late)
+DS4_SETTLE_S = 60           # let the exchange finalise the bar that just closed
+
+
+def _ds4_slot_for_boundary(now_utc):
+    """(4h boundary at or before now, DS4 slot of the bar that closed there) or None."""
+    from config import DS4_SCHEDULE
+    if not DS4_SCHEDULE:
+        return None
+    b = now_utc.replace(minute=0, second=0, microsecond=0)
+    b -= _dt.timedelta(hours=b.hour % 4)
+    for tz, hhmm in DS4_SCHEDULE:
+        if tz != "UTC":
+            continue
+        h, m = map(int, hhmm.split(":"))
+        if h == b.hour:
+            return b, b.replace(minute=m)
+    return None
+
+
+def _ds4_before_message(now_utc=None, sleep=None) -> None:
+    """A trade message slot that lands on a 4h close (AEDT: 7am = 20:00 UTC, 7pm = 08:00
+    UTC) would otherwise go out minutes BEFORE the :05 DS4 scan of that bar, making its
+    fires wait 8 to 12h. When a message is due and that bar's DS4 scan has not run, run it
+    now (marking its slot, so the :05 run is skipped) and fire what it armed, so the
+    message carries them, as the research entered at that slot. Never raises; skipped more
+    than DS4_EARLY_MAX_MIN after the close, so the message is never held long."""
+    import time
+    now_utc = now_utc or _dt.datetime.now(_dt.timezone.utc)
+    try:
+        bs = _ds4_slot_for_boundary(now_utc)
+        if not bs:
+            return
+        boundary, slot = bs
+        if now_utc - boundary > _dt.timedelta(minutes=DS4_EARLY_MAX_MIN):
+            return
+        last = tdb.get_state(DS4_STATE)
+        if last and last >= slot.isoformat():
+            return                                    # this bar was already scanned
+        wait = (boundary + _dt.timedelta(seconds=DS4_SETTLE_S) - now_utc).total_seconds()
+        if wait > 0:
+            (sleep or time.sleep)(min(wait, DS4_SETTLE_S))
+        tdb.set_state(DS4_STATE, slot.isoformat())
+    except Exception as exc:                          # noqa: BLE001
+        log.error("ds4: early check failed — %s", exc)
+        return
+    try:
+        from triggers.scan4h import run_ds4_scan
+        res = run_ds4_scan()
+        ids = {a["id"] for a in res.get("armed") or []}
+        log.info("ds4: early run for the %s message slot, %d armed", boundary.isoformat(), len(ids))
+        if ids:
+            import monitor
+            s = monitor.poll_once(track=False, only_ids=ids)
+            log.info("ds4: early fire pass: %d fired", s.get("fired", 0))
+    except Exception as exc:                          # noqa: BLE001
+        log.error("ds4: early run failed — %s", exc)
+
+
 def _run_ds4(now_utc=None) -> bool:
     """Distribution Short 4h scan, fully isolated: any error is logged (and told once a
     day on Telegram) and never reaches the daily scans, the trade messages or the poll."""
@@ -237,6 +296,11 @@ def run_due() -> list[str]:
     """Run every scan slot (and the morning brief, and the trade messages) that's due now."""
     ran = []
     due_d = _digest_due()
+    try:
+        if due_d or _brief_due():
+            _ds4_before_message()                     # isolated: never raises
+    except Exception as exc:                          # noqa: BLE001
+        log.error("ds4: pre message check failed — %s", exc)
     if due_d:
         dkey, dslot = due_d
         try:

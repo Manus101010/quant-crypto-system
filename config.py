@@ -177,6 +177,11 @@ ENTRY_DRIFT_UP_MAX_PCT = 3.0
 # fires are still tracked as paper, labelled "basket cap" (forensics.md: 35 longs
 # fired in 48 hours and moved as one bet; four DS fired on one night).
 FIRE_CAP_PER_DIR_PER_DAY = 3
+# Distribution Short 4h fires earlier in the Sydney day than daily Distribution Short
+# (the stronger setup), so it may use at most this many of those short slots: one is
+# always left for the daily setups. None = no separate limit.
+DS4_LABEL = "Distribution Short 4h"
+DS4_MAX_SHORTS_PER_DAY = 2
 ENTRY_MAX_SLIP_PCT = 0.3       # don't chase more than this past the signal price
 # Round-trip fees (entry + stop, taker) as % of the position, added to the stop
 # distance with ENTRY_MAX_SLIP_PCT when choosing leverage, so the WORST allowed

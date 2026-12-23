@@ -240,3 +240,135 @@ def test_ds4_slots_and_isolation(monkeypatch):
     assert len(sent) == 1 and "daily scans and trade messages are not affected" in sent[0]
     A._run_ds4()
     assert len(sent) == 1                              # told once a day, not every slot
+
+
+# ── audit fixes: DS4 before the 7am / 7pm message, and DS keeps a short slot ──
+def _arm_one(db, monkeypatch):
+    """Arm one DS4 trigger and patch the monitor so a poll can fire it offline."""
+    import monitor
+    from triggers import scan4h, outcomes
+    from utils import exchange as X, telegram
+    now = (HIT + pd.Timedelta(hours=4, minutes=5)).to_pydatetime()
+    d = coin(2).loc[:HIT + pd.Timedelta(hours=4)]
+    monkeypatch.setattr(scan4h, "_btc_daily", lambda venue: btc("UP"))
+    monkeypatch.setattr(X, "list_perp_symbols", lambda venue: ["AAA-USD"])
+    monkeypatch.setattr(X, "get_funding_rates", lambda syms: {})
+    scan4h.run_ds4_scan(now, fetch=lambda s, tf, lim: {"AAA-USD": d})
+    px = float(d["close"].iloc[-1])
+    cl = np.r_[px * (1 + 0.01 * np.sin(np.arange(29))), px]
+    daily = pd.DataFrame({"open": cl, "high": cl, "low": cl, "close": cl, "volume": 1.0},
+                         index=pd.date_range("2026-11-14", periods=30, freq="1D"))
+    monkeypatch.setattr(X, "get_ohlcv_batch", lambda syms, **k: {s: daily for s in syms})
+    monkeypatch.setattr(X, "in_perp_universe", lambda s, v: True)
+    monkeypatch.setattr(outcomes, "update_open_trades", lambda: {})
+    monkeypatch.setattr(telegram, "is_configured", lambda: False)
+    monkeypatch.setattr(monitor, "_fwd_flags", lambda t, c: {})
+    monkeypatch.setattr("features.snapshot.snapshot", lambda *a, **k: None)
+    return monitor
+
+
+@pytest.mark.parametrize("counts,capped", [({"short": 1, "ds4": 1}, False),
+                                           ({"short": 2, "ds4": 2}, True),
+                                           ({"short": 3, "ds4": 0}, True)])
+def test_ds4_uses_at_most_two_short_slots(db, monkeypatch, counts, capped):
+    from config import DS4_MAX_SHORTS_PER_DAY
+    assert DS4_MAX_SHORTS_PER_DAY == 2
+    monitor = _arm_one(db, monkeypatch)
+    monkeypatch.setattr(monitor, "_fired_today_counts", lambda now=None: dict(counts))
+    assert monitor.poll_once()["fired"] == 1
+    fc = json.loads(db.get_fired_trades()[0]["condition_json"])
+    assert bool(fc.get("basket_cap")) is capped
+
+
+def test_fired_today_counts_tracks_ds4(monkeypatch):
+    import monitor
+    now = dt.datetime.utcnow()
+    rows = [{"fired_at": now.isoformat(), "direction": "short", "setup_label": DS4},
+            {"fired_at": now.isoformat(), "direction": "short", "setup_label": "Distribution Short"},
+            {"fired_at": now.isoformat(), "direction": "short", "setup_label": DS4,
+             "condition_json": '{"basket_cap": true}'}]
+    monkeypatch.setattr(monitor.tdb, "get_fired_trades", lambda: rows)
+    c = monitor._fired_today_counts(now)
+    assert c["short"] == 2 and c["ds4"] == 1
+
+
+def _sched(monkeypatch, st):
+    from triggers import autoscan as A
+    monkeypatch.setattr(A.tdb, "get_state", st.get)
+    monkeypatch.setattr(A.tdb, "set_state", lambda k, v: st.__setitem__(k, v))
+    monkeypatch.setattr(A.tdb, "delete_state", lambda k: st.pop(k, None))
+    return A
+
+
+def _utc(h, m, s=0):
+    return dt.datetime(2026, 12, 24, h, m, s, tzinfo=dt.timezone.utc)
+
+
+def test_ds4_runs_and_fires_before_a_message_on_a_4h_close(monkeypatch):
+    import monitor
+    st = {"autoscan:ds4": _utc(4, 5).isoformat()}
+    A = _sched(monkeypatch, st)
+    calls, slept = [], []
+    monkeypatch.setattr("triggers.scan4h.run_ds4_scan",
+                        lambda: calls.append("scan") or {"armed": [{"id": 7}]})
+    monkeypatch.setattr(monitor, "poll_once",
+                        lambda track=True, only_ids=None: calls.append(("fire", track, only_ids)) or {})
+    A._ds4_before_message(_utc(8, 0, 5), sleep=slept.append)
+    assert calls == ["scan", ("fire", False, {7})]
+    assert slept == [55.0] and st["autoscan:ds4"] == _utc(8, 5).isoformat()
+    assert A._ds4_due(_utc(8, 6)) is None                 # the :05 run is not repeated
+    calls.clear()
+    A._ds4_before_message(_utc(8, 2), sleep=slept.append)  # already scanned: no-op
+    assert calls == []
+
+
+def test_ds4_early_run_skipped_off_the_4h_close(monkeypatch):
+    """AEST (7pm = 09:00 UTC), 3:30pm (04:30 / 05:30 UTC) and late catch ups: nothing early."""
+    import monitor
+    A = _sched(monkeypatch, {})
+    calls = []
+    monkeypatch.setattr("triggers.scan4h.run_ds4_scan", lambda: calls.append(1) or {})
+    monkeypatch.setattr(monitor, "poll_once", lambda **k: calls.append(2) or {})
+    for t in (_utc(9, 0), _utc(4, 30), _utc(5, 30), _utc(8, 25)):
+        A._ds4_before_message(t, sleep=lambda s: None)
+    assert calls == []
+
+
+def test_run_due_message_waits_for_the_ds4_fire(monkeypatch):
+    """7pm AEDT = 08:00 UTC: DS4 scan, its fire pass, then the trade message, once."""
+    import monitor
+    import trade_digest
+    st = {"autoscan:ds4": _utc(4, 5).isoformat(), "brief:daily": "9999"}
+    A = _sched(monkeypatch, st)
+    order = []
+    monkeypatch.setattr(A._dt, "datetime", type("D", (dt.datetime,), {
+        "now": classmethod(lambda cls, tz=None: _utc(8, 0, 30))}))
+    monkeypatch.setattr(A, "due", lambda now_utc=None: [])
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setattr("triggers.scan4h.run_ds4_scan",
+                        lambda: order.append("ds4") or {"armed": [{"id": 3}]})
+    monkeypatch.setattr(monitor, "poll_once", lambda **k: order.append("fire") or {})
+    monkeypatch.setattr(trade_digest, "prepare", lambda **k: order.append("prepare") or ("m", []))
+    monkeypatch.setattr(trade_digest, "deliver", lambda m, r: order.append("send") or "ok")
+    ran = A.run_due()
+    assert order == ["ds4", "fire", "prepare", "send"] and "digest" in ran
+    assert A.run_due() == [] and order.count("send") == 1      # sent once
+
+
+def test_run_due_message_still_sent_when_ds4_breaks(monkeypatch):
+    import monitor
+    import trade_digest
+    st = {"autoscan:ds4": _utc(4, 5).isoformat(), "brief:daily": "9999"}
+    A = _sched(monkeypatch, st)
+    monkeypatch.setattr(A._dt, "datetime", type("D", (dt.datetime,), {
+        "now": classmethod(lambda cls, tz=None: _utc(8, 1))}))
+    monkeypatch.setattr(A, "due", lambda now_utc=None: [])
+    monkeypatch.setattr(A.telegram, "send_message", lambda m: None)
+
+    def boom():
+        raise RuntimeError("mexc down")
+    monkeypatch.setattr("triggers.scan4h.run_ds4_scan", boom)
+    sent = []
+    monkeypatch.setattr(trade_digest, "prepare", lambda **k: ("m", []))
+    monkeypatch.setattr(trade_digest, "deliver", lambda m, r: sent.append(m) or "ok")
+    assert "digest" in A.run_due() and sent == ["m"]

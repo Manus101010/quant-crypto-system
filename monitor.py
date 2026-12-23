@@ -603,7 +603,8 @@ def _fired_today_counts(now: datetime.datetime | None = None) -> dict:
     from guard.ledger import sydney_day
     from triggers.outcomes import is_basket_capped
     today = sydney_day(now)
-    out = {"long": 0, "short": 0}
+    from config import DS4_LABEL
+    out = {"long": 0, "short": 0, "ds4": 0}
     for t in tdb.get_fired_trades():
         fa = t.get("fired_at")
         if not fa or is_basket_capped(t):
@@ -616,6 +617,8 @@ def _fired_today_counts(now: datetime.datetime | None = None) -> dict:
             continue
         d = t.get("direction") or "long"
         out[d] = out.get(d, 0) + 1
+        if t.get("setup_label") == DS4_LABEL:
+            out["ds4"] += 1
     return out
 
 
@@ -632,21 +635,27 @@ def _basket_cap_text(trg: dict, price: float, n_today: int, cap: int) -> str:
             "Do not place it. Nothing to do.")
 
 
-def poll_once() -> dict:
-    """One evaluation pass over all active triggers. Returns a summary."""
+def poll_once(track: bool = True, only_ids: set | None = None) -> dict:
+    """One evaluation pass over all active triggers. Returns a summary.
+    `only_ids`: evaluate just these triggers (the DS4 fire pass before a trade message,
+    triggers/autoscan._ds4_before_message); `track=False` skips outcome tracking."""
     now_iso = datetime.datetime.utcnow().isoformat()
     tdb.expire_stale(now_iso)
 
     # Follow already-fired signals to their exit (live track record). Isolated so
     # a tracking hiccup never blocks new alerts.
-    try:
-        from triggers import outcomes
-        track = outcomes.update_open_trades()
-    except Exception as exc:                       # noqa: BLE001
-        log.warning("outcome tracking failed — %s", exc)
-        track = {}
+    track_res = {}
+    if track:
+        try:
+            from triggers import outcomes
+            track_res = outcomes.update_open_trades()
+        except Exception as exc:                       # noqa: BLE001
+            log.warning("outcome tracking failed — %s", exc)
+    track = track_res
 
     active = tdb.get_triggers("active")
+    if only_ids is not None:
+        active = [t for t in active if t["id"] in only_ids]
     if not active:
         return {"active": 0, "fired": 0, "invalidated": 0, **track}
 
@@ -714,6 +723,12 @@ def poll_once() -> dict:
                     log.warning("basket cap count failed — %s", exc)
                     fire_counts = {}
             capped = bool(_cap) and fire_counts.get(d, 0) >= _cap
+            # Daily Distribution Short keeps priority: DS4 fires earlier in the Sydney
+            # day and may use at most DS4_MAX_SHORTS_PER_DAY of the short slots.
+            from config import DS4_LABEL, DS4_MAX_SHORTS_PER_DAY as _ds4cap
+            is_ds4 = t.get("setup_label") == DS4_LABEL
+            if is_ds4 and _ds4cap is not None and fire_counts.get("ds4", 0) >= _ds4cap:
+                capped = True
             if capped:
                 cond["basket_cap"] = True
                 text = _basket_cap_text(t_fire, price, fire_counts.get(d, 0), _cap)
@@ -756,6 +771,8 @@ def poll_once() -> dict:
                     capped_n += 1
                 else:
                     fire_counts[d] = fire_counts.get(d, 0) + 1
+                    if is_ds4:
+                        fire_counts["ds4"] = fire_counts.get("ds4", 0) + 1
                 try:                       # desk: background review, replies in ~1 to 2 min
                     from config import DESK_AUTO_ON_ALERT
                     if not capped and DESK_AUTO_ON_ALERT:
