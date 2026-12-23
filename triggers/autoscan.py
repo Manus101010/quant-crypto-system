@@ -209,8 +209,8 @@ def run_due() -> list[str]:
         dkey, dslot = due_d
         try:
             import trade_digest
-            msg, recs = trade_digest.prepare()
-            grid, gideas = _grid_section()            # backtest trades first, then grid ideas
+            grid, gideas = _grid_section()            # built first: trade prices stay freshest
+            msg, recs = trade_digest.prepare()        # backtest trades first, then grid ideas
             msg = "\n\n".join(x for x in (msg, grid) if x)
             # Mark the slot first: whatever happens after the send, this slot never
             # sends twice. Only a definite send failure clears it for a retry.
@@ -234,8 +234,8 @@ def run_due() -> list[str]:
             import trade_digest
             # 7am: new trades go inside the brief (one message, not two). If the send
             # fails their plans are not saved, so the 3:30pm message picks them up.
-            dmsg, recs = trade_digest.prepare(header="New trades")
             grid, gideas = _grid_section()
+            dmsg, recs = trade_digest.prepare(header="New trades")
             brief = morning_brief.build_brief(new_trades=dmsg, grid=grid)
             # Plans are saved before the send (deliver), so a failure after the brief
             # goes out can't make the 3:30pm message repeat these trades.

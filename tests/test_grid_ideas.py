@@ -100,8 +100,11 @@ def test_plan_text_is_enterable_and_short():
     assert "ran +38% today" in txt and "4h turned" in txt
     assert "Watch <b>SKYAI1</b>" in txt and txt.rstrip().endswith(gi.FOOTER)
     assert "lost" not in txt.lower() and "PF " not in txt
-    empty = gi.render({"ideas": [], "watch": [], "skips": []})
-    assert "nothing clean" in empty
+    assert gi.render({"ideas": [], "watch": sel["watch"], "skips": sel["skips"]}) == ""
+    for d in sel["ideas"]:                         # TP strictly beyond the range edge, on the tick
+        assert d["tp"] == pytest.approx(d["lo"] - d["tick"]) and d["stop"] > d["hi"]
+        for k in ("lo", "hi", "stop", "tp"):
+            assert abs(d[k] / d["tick"] - round(d[k] / d["tick"])) < 1e-6
 
 
 def test_section_isolates_failures(store, monkeypatch):
@@ -110,7 +113,7 @@ def test_section_isolates_failures(store, monkeypatch):
     assert gi.section() == ("", [])
     monkeypatch.setattr(gi, "size", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad")))
     txt, ideas = gi.section(board=fake_board())
-    assert ideas == [] and "no range fits" in txt          # sizing error drops the idea, not the section
+    assert (txt, ideas) == ("", [])                # no idea left: no section, no lone skip lines
 
 
 def test_section_records_only_after_send(store, monkeypatch):
@@ -122,9 +125,34 @@ def test_section_records_only_after_send(store, monkeypatch):
     assert gi.load_index() == []
     gi.record(ideas, "ok")
     assert [e["coin"] for e in gi.load_index()] == ["ZEC", "XYZ"]
+    assert "SKYAI1" in json.loads(store.d[gi.WATCH_KEY])
     assert json.loads(store.d["grid_idea:20261224T0430:ZEC"])["stop"] > 600
     _, again = gi.section(board=fake_board(), now=now + dt.timedelta(hours=3))
     assert again == []                                     # same coins, same states, within 24h
+    b = fake_board()
+    b["rows"].append(row("NEW", "loser", "STILL DUMPING", 50, -18.0, 1.0, 0.02, 1.06, 1.05))
+    txt, ideas = gi.section(board=b, now=now + dt.timedelta(hours=3))
+    assert [d["coin"] for d in ideas] == ["NEW"] and "SKYAI1" not in txt   # watch line deduped too
+
+
+def test_unreadable_index_is_never_overwritten(store, monkeypatch):
+    store.d[gi.INDEX_KEY] = "{corrupt"
+    txt, ideas = gi.section(board=fake_board(), now=dt.datetime(2026, 12, 24, 4, 30))
+    assert ideas                                           # fail safe: still sends
+    gi.record(ideas, "ok")
+    assert store.d[gi.INDEX_KEY] == "{corrupt" and "grid_idea:20261224T0430:ZEC" in store.d
+    assert gi.grade_due(now=dt.datetime(2026, 12, 25)) == 0 and store.d[gi.INDEX_KEY] == "{corrupt"
+    assert gi.weekly_line(now=dt.datetime(2026, 12, 25)) == ""
+
+
+def test_grid_only_unknown_send_has_no_open_notice(monkeypatch):
+    import trade_digest as td
+    from utils import telegram
+    notices = []
+    monkeypatch.setattr(telegram, "send_message", lambda m: notices.append(m))
+    monkeypatch.setattr(td, "commit", lambda recs: None)
+    assert td.deliver("GRID", [], send=lambda m: "unknown") == "unknown"
+    assert notices == []
 
 
 def test_autoscan_digest_sends_grid_even_when_it_fails(monkeypatch):
@@ -146,6 +174,12 @@ def test_autoscan_digest_sends_grid_even_when_it_fails(monkeypatch):
     monkeypatch.setattr(grid_ideas, "section", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     autoscan.run_due()
     assert sent == ["TRADES"]                              # grid broke, trades still went out
+    order = []
+    monkeypatch.setattr(td, "prepare", lambda: order.append("trades") or ("TRADES", []))
+    monkeypatch.setattr(grid_ideas, "section", lambda: order.append("grid") or ("", []))
+    st.clear()
+    autoscan.run_due()
+    assert order == ["grid", "trades"]                    # trade prices taken last, freshest
     st.clear()
     monkeypatch.setattr(grid_ideas, "section", lambda: ("GRID", [{"id": "x"}]))
     monkeypatch.setattr(grid_ideas, "record", lambda ideas, status: recorded.append(status))
@@ -153,7 +187,7 @@ def test_autoscan_digest_sends_grid_even_when_it_fails(monkeypatch):
     assert sent[-1] == "TRADES\n\nGRID" and recorded == ["ok"]
 
 
-def _bars(rows, start="2026-12-24 04:00"):
+def _bars(rows, start="2026-12-24 05:00"):
     idx = pd.date_range(start, periods=len(rows), freq="1h")
     return pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx)
 
@@ -181,14 +215,31 @@ def test_grade_due_and_weekly_line(store):
     store.set_state(f"grid_idea:{d['id']}", json.dumps(d))
     store.set_state(gi.INDEX_KEY, json.dumps([{k: d[k] for k in ("id", "t", "coin", "state")}]))
     calls = []
-    df = _bars([(600, 604, 590, 592), (592, 596, 570, 575), (575, 580, 560, 566), (566, 570, 560, 562),
-                (562, 563, 561, 562)])
+    df = _bars([(700, 700, 700, 700), (600, 604, 590, 592), (592, 596, 570, 575), (575, 580, 560, 566),
+                (566, 570, 560, 562), (562, 563, 561, 562)], start="2026-12-24 04:00")   # 04:00 bar is pre send
     early = dt.datetime(2026, 12, 24, 6, 0)
     assert gi.grade_due(now=early, fetch=lambda c, n: calls.append(c) or df) == 0 and calls == []
     now = dt.datetime(2026, 12, 24, 9, 0)
     assert gi.grade_due(now=now, fetch=lambda c, n: calls.append(c) or df) == 1
-    assert json.loads(store.d[f"grid_idea:{d['id']}"])["grade"]["stop_hit"] is False
+    g = json.loads(store.d[f"grid_idea:{d['id']}"])["grade"]
+    assert g["stop_hit"] is False and g["bars"] == 3      # pre send 700 high ignored, 3 bars exactly
     line = gi.weekly_line(now=now)
     assert line.startswith("<b>Grid ideas last 7 days:</b> 1 sent")
     assert "0% would have hit the stop" in line and "R" in line and "$" not in line
     assert gi.grade_due(now=now, fetch=lambda c, n: calls.append(c) or df) == 0 and calls == ["ZEC"]
+
+
+def test_corrupt_blob_skipped_and_old_pruned(store):
+    good, bad = _idea(), _idea(id="20261224T0430:BAD", coin="BAD")
+    old = _idea(id="20261101T0430:OLD", coin="OLD", t="2026-11-01T04:30")
+    store.set_state(f"grid_idea:{good['id']}", json.dumps(good))
+    store.set_state(f"grid_idea:{bad['id']}", "{not json")
+    store.set_state(f"grid_idea:{old['id']}", json.dumps(old))
+    store.set_state(gi.INDEX_KEY, json.dumps([{k: d[k] for k in ("id", "t", "coin", "state")}
+                                              for d in (old, bad, good)] + [{"id": "x", "t": "garbage"}]))
+    df = _bars([(600, 604, 590, 592), (592, 596, 570, 575), (575, 580, 560, 566)])
+    assert gi.grade_due(now=dt.datetime(2026, 12, 24, 9, 0), fetch=lambda c, n: df) == 1
+    idx = {e["id"]: e for e in gi.load_index()}
+    assert "20261101T0430:OLD" not in idx and f"grid_idea:{old['id']}" not in store.d
+    assert idx[bad["id"]]["grade"] == {"no_data": True} and "pnl_r" in idx[good["id"]]["grade"]
+    assert "2 sent" in gi.weekly_line(now=dt.datetime(2026, 12, 24, 9, 0))

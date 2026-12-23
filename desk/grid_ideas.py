@@ -13,7 +13,8 @@ over, and coins that are dumping keep dumping. This module turns the movers boar
   FADE AGAINST 4H, TURNING UP              -> one short "skip" line
 
 At most MAX_IDEAS per message, best score first, never the same coin twice in 24h unless
-its state changed. Geometry is sized against his rules with guard.check_grid (stop
+its state changed. With no idea the section is empty (no message of its own); watch and
+skip lines only ride along with at least one idea, and watch lines are deduped for 24h too. Geometry is sized against his rules with guard.check_grid (stop
 required and beyond the range edge, worst case loss <= 25% of the margin, liquidation at
 least 2x further than the stop, leverage 3x to 5x).
 
@@ -41,6 +42,8 @@ DEDUPE_H = 24
 LEVERAGES = (5, 4, 3)                  # his rule: at least 3x; capped at 5x here
 SCALES = (1.0, 0.8, 0.65, 0.5, 0.35)   # stop side distance, tightened until the guard passes
 INDEX_KEY = "grid_ideas:index"
+WATCH_KEY = "grid_ideas:watch"         # {coin: time} of watch lines sent, for the 24h dedupe
+KEEP_DAYS = 30                         # grid_idea:<id> blobs older than this are pruned
 INDEX_MAX = 300
 MAKER_FEE = 0.0002
 TAKER_FEE = 0.00055
@@ -101,23 +104,44 @@ def _mmr() -> float:
 
 
 # ── index of sent ideas (dedupe + weekly stats) ───────────────────────────────
-def load_index() -> list[dict]:
+def load_index() -> list[dict] | None:
+    """[] when nothing is stored yet; None when a stored value can't be read or parsed
+    (callers must then NOT write the index, or the history would be wiped)."""
     try:
         raw = _db().get_state(INDEX_KEY)
-        return json.loads(raw) if raw else []
     except Exception as exc:                      # noqa: BLE001
-        log.warning("grid ideas: index unreadable (%s)", exc)
+        log.error("grid ideas: index read failed (%s)", exc)
+        return None
+    if not raw:
         return []
+    try:
+        idx = json.loads(raw)
+        if not isinstance(idx, list):
+            raise ValueError("not a list")
+        return idx
+    except Exception as exc:                      # noqa: BLE001
+        log.error("grid ideas: index unparseable, not overwriting it (%s)", exc)
+        return None
+
+
+def _load_watch() -> dict | None:
+    try:
+        raw = _db().get_state(WATCH_KEY)
+        w = json.loads(raw) if raw else {}
+        return w if isinstance(w, dict) else None
+    except Exception as exc:                      # noqa: BLE001
+        log.warning("grid ideas: watch list unreadable (%s)", exc)
+        return None
 
 
 def _save_index(idx: list[dict]) -> None:
     _db().set_state(INDEX_KEY, json.dumps(idx[-INDEX_MAX:]))
 
 
-def _recent(idx: list[dict], now: dt.datetime) -> dict:
-    """{coin: last state sent} within DEDUPE_H."""
+def _recent(idx: list[dict] | None, now: dt.datetime) -> dict:
+    """{coin: last state sent} within DEDUPE_H. Unreadable index: fail safe (send)."""
     out = {}
-    for e in idx:
+    for e in idx or []:
         try:
             if now - dt.datetime.fromisoformat(e["t"]) < dt.timedelta(hours=DEDUPE_H):
                 out[e["coin"]] = e["state"]
@@ -127,11 +151,23 @@ def _recent(idx: list[dict], now: dt.datetime) -> dict:
 
 
 # ── sizing ────────────────────────────────────────────────────────────────────
+def tick_for(px: float) -> float:
+    """Price step for the displayed levels: 5 significant digits (what _p prints), the
+    nearest we can get to the Bybit tick without the live instrument table."""
+    return 10.0 ** (math.floor(math.log10(px)) - 4)
+
+
 def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
-    """Least wide stop side that passes guard.check_grid at the highest leverage in 5..3x.
+    """Keeps the structural stop (just beyond the run's high, or the SAR/midline) where
+    possible and takes the HIGHEST leverage in 5x..3x that passes guard.check_grid at
+    that range; only if no leverage passes is the stop side tightened (SCALES) and
+    5x..3x tried again. Levels are rounded to the tick and checked as displayed.
     None if no range fits his rules (too volatile right now)."""
     from guard import preflight as pf
     px = float(row.get("last") or row["price"])
+    if not px > 0:
+        return None
+    tick = tick_for(px)
     a, mid, sar = float(row["atr"]), float(row["mid"]), float(row["sar"])
     if not (px > 0 and a > 0 and math.isfinite(a)):
         return None
@@ -149,22 +185,25 @@ def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
         hi_far = px + 6 * a
     for s in SCALES:
         d = near * s
+        rt = pf.round_tick
         if short:
-            hi, lo = px + d, lo_far
-            stop = hi * 1.003                   # Bybit only takes a stop beyond the range top
+            hi, lo = rt(px + d, tick, "up"), rt(lo_far, tick, "down")
+            stop = rt(hi * 1.003, tick, "up")   # Bybit only takes a stop beyond the range top
+            tp = rt(lo - tick, tick, "down")    # strictly beyond the range bottom
         else:
-            lo, hi = px - d, hi_far
-            stop = lo * 0.997
-        if not (0 < lo < px < hi):
+            lo, hi = rt(px - d, tick, "down"), rt(hi_far, tick, "up")
+            stop = rt(lo * 0.997, tick, "down")
+            tp = rt(hi + tick, tick, "up")
+        if not (0 < tp and 0 < lo < px < hi):
             continue
         grids = int(min(50, max(6, round((hi - lo) / max(px * 0.005, 0.4 * a)))))
         for lev in LEVERAGES:
-            v = pf.check_grid(mode, lo, hi, grids, lev, investment, stop, px, mmr=mmr)
+            v = pf.check_grid(mode, lo, hi, grids, lev, investment, stop, px, mmr=mmr, tick=tick)
             if v.ok:
                 m = v.metrics
                 return {"mode": mode, "lo": lo, "hi": hi, "grids": grids, "leverage": lev,
                         "investment": investment, "stop": stop, "entry": px,
-                        "tp": lo if short else hi, "max_hold_h": MAX_HOLD_H,
+                        "tp": tp, "tick": tick, "max_hold_h": MAX_HOLD_H,
                         "worst_loss": m.get("loss_at_stop"), "liq": m.get("liq_full"),
                         "tightened": s < 1.0}
     return None
@@ -251,11 +290,11 @@ def idea_text(i: int, d: dict) -> str:
 
 
 def render(sel: dict, note: str = "") -> str:
-    if sel["ideas"]:
-        out = [f"🧮 <b>Grid ideas</b> ({len(sel['ideas'])}, your setups)", HOW, "",
-               "\n\n".join(idea_text(i + 1, d) for i, d in enumerate(sel["ideas"])), ""]
-    else:
-        out = ["🧮 <b>Grid ideas</b>: nothing clean right now."]
+    """"" with no idea: watch and skip lines never make a message on their own."""
+    if not sel["ideas"]:
+        return ""
+    out = [f"🧮 <b>Grid ideas</b> ({len(sel['ideas'])}, your setups)", HOW, "",
+           "\n\n".join(idea_text(i + 1, d) for i, d in enumerate(sel["ideas"])), ""]
     for r in sel["watch"]:
         out.append(f"⏳ Watch <b>{r['base']}</b> {r['pct']:+.0f}%: stretched up, wait for the roll over.")
     if sel["skips"]:
@@ -286,12 +325,27 @@ def section(board: dict | None = None, *, now: dt.datetime | None = None) -> tup
             if hit and (now - hit[0]).total_seconds() < BOARD_TTL_S:
                 board = hit[1]
             else:
-                board = movers.board(universe=uni)
+                board = movers.board(universe=uni, store_prefix="movers_grid")
                 _board_cache["b"] = (now, board)
         sel = select(board, longs_ok=_longs_ok(), recent=_recent(load_index(), now))
+        if not sel["ideas"]:
+            return "", []
+        seen = _load_watch() or {}
+        fresh = []
+        for r in sel["watch"]:
+            try:
+                if now - dt.datetime.fromisoformat(seen[r["base"]]) < dt.timedelta(hours=DEDUPE_H):
+                    continue
+            except (KeyError, ValueError, TypeError):
+                pass
+            fresh.append(r)
+        sel["watch"] = fresh
+        stamp = now.isoformat(timespec="minutes")
         for d in sel["ideas"]:
-            d["t"] = now.isoformat(timespec="minutes")
+            d["t"] = stamp
             d["id"] = f"{now:%Y%m%dT%H%M}:{d['coin']}"
+        # the watch coins ride on the first idea so record() can dedupe them once sent
+        sel["ideas"][0]["_watch"] = [r["base"] for r in fresh]
         return render(sel, note), sel["ideas"]
     except Exception as exc:                      # noqa: BLE001
         log.error("grid ideas: section failed, sending without it (%s)", exc)
@@ -305,19 +359,29 @@ def record(ideas: list[dict], status: str = "ok") -> None:
         return
     try:
         db = _db()
-        idx = load_index()
+        watch = [c for d in ideas for c in d.get("_watch", [])]
         for d in ideas:
-            db.set_state(f"grid_idea:{d['id']}", json.dumps(d, default=float))
-            idx.append({"id": d["id"], "t": d["t"], "coin": d["coin"], "state": d["state"]})
-        _save_index(idx)
+            blob = {k: v for k, v in d.items() if k != "_watch"}
+            db.set_state(f"grid_idea:{d['id']}", json.dumps(blob, default=float))
+        idx = load_index()
+        if idx is None:
+            log.error("grid ideas: index unreadable, sent ideas saved as blobs only (not indexed)")
+        else:
+            idx += [{"id": d["id"], "t": d["t"], "coin": d["coin"], "state": d["state"]} for d in ideas]
+            _save_index(idx)
+        if watch:
+            w = _load_watch()
+            if w is not None:
+                w.update({c: ideas[0]["t"] for c in watch})
+                db.set_state(WATCH_KEY, json.dumps(w))
     except Exception as exc:                      # noqa: BLE001
         log.error("grid ideas: could not record sent ideas (%s)", exc)
 
 
 # ── grading ───────────────────────────────────────────────────────────────────
 def simulate(d: dict, bars) -> dict:
-    """Grade one idea on its 1h bars (DataFrame open/high/low/close, from the bar that
-    holds the send time through the max hold). Adverse extreme is walked first in each
+    """Grade one idea on its 1h bars (DataFrame open/high/low/close: the max hold bars
+    from the first bar opening at or after the send). The path starts at the entry price. Adverse extreme is walked first in each
     bar, so the estimate is conservative."""
     mode, lo, hi, n = d["mode"], float(d["lo"]), float(d["hi"]), int(d["grids"])
     entry, stop = float(d["entry"]), float(d["stop"])
@@ -336,8 +400,8 @@ def simulate(d: dict, bars) -> dict:
     R = abs(entry - stop)
     best, stopped, last = 0.0, False, entry
     path = []
-    for j, (o, h, l, c) in enumerate(zip(bars["open"], bars["high"], bars["low"], bars["close"])):
-        o = entry if j == 0 else float(o)
+    for o, h, l, c in zip(bars["open"], bars["high"], bars["low"], bars["close"]):
+        o = float(o)
         path += [o, float(h), float(l), float(c)] if short else [o, float(l), float(h), float(c)]
     prev = entry
     for p in path:
@@ -383,10 +447,12 @@ def simulate(d: dict, bars) -> dict:
 
 
 def _bars_for(d: dict, df, now: dt.datetime):
-    """The idea's 1h bars, or None if its max hold has not fully closed in the data."""
+    """The idea's 1h bars: from the first bar that opens at or after the send time (no
+    pre send highs or lows), exactly max hold bars. None until they have all closed."""
     t = dt.datetime.fromisoformat(d["t"])
-    start = t.replace(minute=0, second=0, microsecond=0)
-    need = int(d.get("max_hold_h") or MAX_HOLD_H) + (1 if t.minute else 0)
+    start = t if (t.minute == 0 and t.second == 0) else \
+        t.replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)
+    need = int(d.get("max_hold_h") or MAX_HOLD_H)
     if df is None or len(df) == 0:
         return None
     sel = df[df.index >= start].iloc[:need]
@@ -400,6 +466,24 @@ def grade_due(*, now: dt.datetime | None = None, fetch=None) -> int:
     fetch(coin, limit) -> 1h DataFrame (tests). Returns the number graded."""
     now = now or _now()
     idx = load_index()
+    if idx is None:
+        return 0                                  # unreadable: never rewrite it
+    db = _db()
+    keep = []
+    for e in idx:                                 # prune blobs and entries past KEEP_DAYS
+        try:
+            old = now - dt.datetime.fromisoformat(e["t"]) > dt.timedelta(days=KEEP_DAYS)
+        except (KeyError, ValueError, TypeError):
+            old = True
+        if old:
+            try:
+                db.delete_state(f"grid_idea:{e.get('id')}")
+            except Exception as exc:              # noqa: BLE001
+                log.warning("grid ideas: prune %s failed (%s)", e.get("id"), exc)
+        else:
+            keep.append(e)
+    pruned = len(keep) != len(idx)
+    idx = keep
     due = []
     for e in idx:
         if "grade" in e:
@@ -413,6 +497,8 @@ def grade_due(*, now: dt.datetime | None = None, fetch=None) -> int:
         elif now >= t + dt.timedelta(hours=MAX_HOLD_H + 1, minutes=5):
             due.append((e, t))
     if not due:
+        if pruned or any(e.get("grade", {}).get("no_data") for e in idx):
+            _save_index(idx)
         return 0
     if fetch is None:
         from utils.exchange import get_ohlcv
@@ -420,32 +506,42 @@ def grade_due(*, now: dt.datetime | None = None, fetch=None) -> int:
         def fetch(coin, limit):                   # noqa: E306
             return get_ohlcv(f"{coin}-USD", "1h", limit, exchange="mexc")
     cache: dict = {}
-    db, n = _db(), 0
+    n = 0
     for e, t in due:
-        coin = e["coin"]
-        if coin not in cache:
-            oldest = min(tt for ee, tt in due if ee["coin"] == coin)
-            limit = int(min(200, (now - oldest).total_seconds() // 3600 + 4))
-            try:
-                cache[coin] = fetch(coin, limit)
-            except Exception as exc:              # noqa: BLE001
-                log.warning("grid ideas: no candles for %s (%s)", coin, exc)
-                cache[coin] = None
-        raw = db.get_state(f"grid_idea:{e['id']}")
-        if not raw:
-            e["grade"] = {"no_data": True}
-            continue
-        d = json.loads(raw)
-        bars = _bars_for(d, cache[coin], now)
-        if bars is None:
-            continue                              # try again next slot (8 day cut off above)
-        g = simulate(d, bars)
-        d["grade"] = g
-        db.set_state(f"grid_idea:{e['id']}", json.dumps(d, default=float))
-        e["grade"] = {k: g[k] for k in ("stop_hit", "best_r", "pnl_r", "end_r")}
-        n += 1
+        try:
+            n += _grade_one(e, t, due, cache, fetch, db, now)
+        except Exception as exc:                  # noqa: BLE001
+            log.warning("grid ideas: grading %s skipped (%s)", e.get("id"), exc)
     _save_index(idx)
     return n
+
+
+def _grade_one(e, t, due, cache, fetch, db, now) -> int:
+    coin = e["coin"]
+    if coin not in cache:
+        oldest = min(tt for ee, tt in due if ee["coin"] == coin)
+        limit = int(min(200, (now - oldest).total_seconds() // 3600 + 4))
+        try:
+            cache[coin] = fetch(coin, limit)
+        except Exception as exc:              # noqa: BLE001
+            log.warning("grid ideas: no candles for %s (%s)", coin, exc)
+            cache[coin] = None
+    raw = db.get_state(f"grid_idea:{e['id']}")
+    try:
+        d = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        d = None
+    if not d:
+        e["grade"] = {"no_data": True}
+        return 0
+    bars = _bars_for(d, cache[coin], now)
+    if bars is None:
+        return 0                              # try again next slot (8 day cut off above)
+    g = simulate(d, bars)
+    d["grade"] = g
+    db.set_state(f"grid_idea:{e['id']}", json.dumps(d, default=float))
+    e["grade"] = {k: g[k] for k in ("stop_hit", "best_r", "pnl_r", "end_r")}
+    return 1
 
 
 def weekly_line(now: dt.datetime | None = None) -> str:
@@ -455,8 +551,12 @@ def weekly_line(now: dt.datetime | None = None) -> str:
         grade_due(now=now)
     except Exception as exc:                      # noqa: BLE001
         log.warning("grid ideas: grading failed (%s)", exc)
-    idx = [e for e in load_index()
-           if now - dt.datetime.fromisoformat(e["t"]) <= dt.timedelta(days=7)]
+    def _in_week(e) -> bool:
+        try:
+            return now - dt.datetime.fromisoformat(e["t"]) <= dt.timedelta(days=7)
+        except (KeyError, ValueError, TypeError):
+            return False
+    idx = [e for e in (load_index() or []) if _in_week(e)]
     if not idx:
         return ""
     g = [e["grade"] for e in idx if e.get("grade") and not e["grade"].get("no_data")]

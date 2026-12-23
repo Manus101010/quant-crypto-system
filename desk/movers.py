@@ -186,7 +186,7 @@ def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None 
 
 
 def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None = None,
-          store: bool = True, universe: set | None = None) -> dict:
+          store: bool = True, universe: set | None = None, store_prefix: str = "movers") -> dict:
     """Classify the top n gainers and losers. candles: {base: 1h DataFrame} for tests."""
     g, lo = top_movers(n, tickers=tickers, universe=universe)
     out = {"t": _dt.datetime.utcnow().isoformat(timespec="minutes"), "rows": []}
@@ -222,7 +222,7 @@ def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None =
     if store:
         try:
             from triggers import db
-            db.set_state(f"movers:{out['t']}", json.dumps(out, default=float))
+            db.set_state(f"{store_prefix}:{out['t']}", json.dumps(out, default=float))
         except Exception as exc:          # noqa: BLE001
             log.debug("movers store failed: %s", exc)
     return out
