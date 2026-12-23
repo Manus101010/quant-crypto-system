@@ -117,6 +117,9 @@ AUTO_SCAN_SCHEDULE = [
     ("close",   "UTC",              "00:05"),
     ("arvo",    "Australia/Sydney", "15:00"),
 ]
+# Distribution Short 4h (triggers/scan4h.py): 5 min after each 4h candle close (UTC).
+# Arms quiet triggers only; the trade messages below deliver them.
+DS4_SCHEDULE = [("UTC", f"{h:02d}:05") for h in range(0, 24, 4)]
 # Morning brief, sent by the monitor at this local time (GitHub cron ran it ~3h late).
 BRIEF_SCHEDULE = ("Australia/Sydney", "07:00")
 # 22 Nov 2026: research alerts fire silently at the daily close (11am Sydney, in class)
@@ -150,6 +153,8 @@ BYBIT_TRAIL = {
     # (the stored plan ATR), immediate. Before this entry paper tracking trailed
     # at the live stop distance, which equals 3.5 ATR only when entry = signal close.
     "Distribution Short":        {"k_atr": 3.5,  "activate_r": 0.0},
+    # research/always_on: 3.5 x the 4h signal ATR, immediate.
+    "Distribution Short 4h":     {"k_atr": 3.5,  "activate_r": 0.0},
 }
 # Setups retired by research: never armed, never in the validated set, still shown
 # by the scanner for display. docs/edge_fix/shorts.md: Breakdown Short (55d low)
@@ -161,7 +166,7 @@ RETIRED_SETUPS = {"Breakdown Short (55d low)"}
 # weekly decay watch (revalidate.py) re-tests with the old daily per-bar harness,
 # which models none of that, so for these a failing run is REPORTED on Telegram
 # but never auto-deactivates; switch them off by hand (Validation page).
-DECAY_WATCH_MANUAL_ONLY = {"Distribution Short", "Downtrend Bounce Fade"}
+DECAY_WATCH_MANUAL_ONLY = {"Distribution Short", "Downtrend Bounce Fade", "Distribution Short 4h"}
 # Entry drift bounds for the "enter now" research shorts (skills/new_setups.py),
 # measured from the SIGNAL close: no entry after price fell more than DOWN % (the
 # move already happened) or bounced more than UP % (docs/edge_fix/CHANGES.md).
@@ -172,6 +177,11 @@ ENTRY_DRIFT_UP_MAX_PCT = 3.0
 # fires are still tracked as paper, labelled "basket cap" (forensics.md: 35 longs
 # fired in 48 hours and moved as one bet; four DS fired on one night).
 FIRE_CAP_PER_DIR_PER_DAY = 3
+# Distribution Short 4h fires earlier in the Sydney day than daily Distribution Short
+# (the stronger setup), so it may use at most this many of those short slots: one is
+# always left for the daily setups. None = no separate limit.
+DS4_LABEL = "Distribution Short 4h"
+DS4_MAX_SHORTS_PER_DAY = 2
 ENTRY_MAX_SLIP_PCT = 0.3       # don't chase more than this past the signal price
 # Round-trip fees (entry + stop, taker) as % of the position, added to the stop
 # distance with ENTRY_MAX_SLIP_PCT when choosing leverage, so the WORST allowed
@@ -193,7 +203,9 @@ AUTO_SCAN_PARAMS = {"source": "bybit_perps", "top_n": 5, "expiry_hours": 72,
 # Distribution Short with a 25-50% stop did BETTER (PF 2.71, n 217) than with a
 # tight one, and the 25% cap dropped ~16 of 19 signals on Oct 11-24. A wide stop
 # just means a smaller position at 1x, so the loss stays at your max.
-MAX_STOP_PCT_BY_SETUP = {"Distribution Short": 50.0}
+MAX_STOP_PCT_BY_SETUP = {"Distribution Short": 50.0,
+                         # research/always_on kept stops between 1% and 60%
+                         "Distribution Short 4h": 60.0}
 
 # ── BTC regime veto hooks (v1 = WARNING only; both default off) ────────────────
 # When flipped True later, the monitor will refuse to FIRE the relevant direction

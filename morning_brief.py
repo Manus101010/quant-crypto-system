@@ -212,7 +212,9 @@ def _new_trades() -> str:
         short = t.get("direction") == "short"
         coin = t["symbol"].replace("-USD", "")
         e, st_, tp = t.get("fired_price"), t.get("stop"), t.get("target") or t.get("tp")
-        line = f"{'🔴 Short' if short else '🟢 Long'} <b>{coin}</b>: entry {_fmt(e)}, stop {_fmt(st_)}"
+        tf = " (4h setup)" if t.get("setup_label") == "Distribution Short 4h" else ""
+        line = (f"{'🔴 Short' if short else '🟢 Long'} <b>{coin}</b>{tf}: entry {_fmt(e)}, "
+                f"stop {_fmt(st_)}")
         if tp:
             line += f", take profit {_fmt(tp)}"
         pos = planned_position(e, st_) if planned_position else None
