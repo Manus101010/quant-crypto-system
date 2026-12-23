@@ -183,6 +183,24 @@ def _digest_due(now_utc=None):
     return None
 
 
+def _grid_section() -> tuple[str, list]:
+    """Grid ideas for this slot; ("", []) on any failure so the message still goes out."""
+    try:
+        from desk import grid_ideas
+        return grid_ideas.section()
+    except Exception as exc:                          # noqa: BLE001
+        log.error("grid ideas failed — %s", exc)
+        return "", []
+
+
+def _grid_sent(ideas: list, status: str) -> None:
+    try:
+        from desk import grid_ideas
+        grid_ideas.record(ideas, status)
+    except Exception as exc:                          # noqa: BLE001
+        log.error("grid ideas record failed — %s", exc)
+
+
 def run_due() -> list[str]:
     """Run every scan slot (and the morning brief, and the trade messages) that's due now."""
     ran = []
@@ -192,6 +210,8 @@ def run_due() -> list[str]:
         try:
             import trade_digest
             msg, recs = trade_digest.prepare()
+            grid, gideas = _grid_section()            # backtest trades first, then grid ideas
+            msg = "\n\n".join(x for x in (msg, grid) if x)
             # Mark the slot first: whatever happens after the send, this slot never
             # sends twice. Only a definite send failure clears it for a retry.
             tdb.set_state(dkey, dslot.isoformat())
@@ -199,6 +219,7 @@ def run_due() -> list[str]:
             log.info("digest %s: %d trade(s), %d skipped, status=%s", dkey,
                      sum(1 for r in recs if r[0] == "plan"), sum(1 for r in recs if r[0] == "skip"),
                      status)
+            _grid_sent(gideas, status)
             if status in ("failed", "claim_failed"):
                 tdb.delete_state(dkey)              # nothing went out: retry next poll
             else:
@@ -214,14 +235,16 @@ def run_due() -> list[str]:
             # 7am: new trades go inside the brief (one message, not two). If the send
             # fails their plans are not saved, so the 3:30pm message picks them up.
             dmsg, recs = trade_digest.prepare(header="New trades")
-            brief = morning_brief.build_brief(new_trades=dmsg)
+            grid, gideas = _grid_section()
+            brief = morning_brief.build_brief(new_trades=dmsg, grid=grid)
             # Plans are saved before the send (deliver), so a failure after the brief
             # goes out can't make the 3:30pm message repeat these trades.
             status = trade_digest.deliver(brief, recs)
             if status == "claim_failed":
                 # Could not save the plans: send the brief without the trades so the
                 # morning brief still arrives; the trades stay pending for 3:30pm.
-                status = trade_digest.deliver(morning_brief.build_brief(new_trades=""), [])
+                status = trade_digest.deliver(morning_brief.build_brief(new_trades="", grid=grid), [])
+            _grid_sent(gideas, status)
             log.info("brief: status=%s, %d new trade(s)", status, sum(1 for r in recs if r[0] == "plan"))
             ran.append("brief")
         except Exception as exc:                      # noqa: BLE001

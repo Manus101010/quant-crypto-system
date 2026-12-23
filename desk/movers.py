@@ -156,8 +156,10 @@ def classify(f: dict, side: str) -> tuple[str, int, str]:
     return "CHOP", 0, f"{dist:+.1f} ATR from the midline, no clean state"
 
 
-def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None = None) -> tuple[list, list]:
-    """([(base, pct, qv)] gainers, losers) from MEXC USDT perps, by 24h % change."""
+def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None = None,
+               universe: set | None = None) -> tuple[list, list]:
+    """([(base, pct, qv)] gainers, losers) from MEXC USDT perps, by 24h % change.
+    universe: optional set of bases to keep (e.g. coins listed on Bybit)."""
     if tickers is None:
         from utils.exchange import _client
         ex = _client("mexc", swap=True)
@@ -174,6 +176,8 @@ def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None 
             qv = t["baseVolume"] * t["last"]
         if (qv or 0) < min_qv or base.endswith("STOCK"):
             continue
+        if universe is not None and base not in universe:
+            continue
         rows.append((base, float(pct), float(qv or 0)))
     rows.sort(key=lambda r: r[1])
     gainers = [r for r in rows[::-1] if r[1] > 0][:n]
@@ -182,9 +186,9 @@ def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None 
 
 
 def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None = None,
-          store: bool = True) -> dict:
+          store: bool = True, universe: set | None = None) -> dict:
     """Classify the top n gainers and losers. candles: {base: 1h DataFrame} for tests."""
-    g, lo = top_movers(n, tickers=tickers)
+    g, lo = top_movers(n, tickers=tickers, universe=universe)
     out = {"t": _dt.datetime.utcnow().isoformat(timespec="minutes"), "rows": []}
     for side, rows in (("gainer", g), ("loser", lo)):
         for base, pct, qv in rows:
@@ -213,7 +217,8 @@ def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None =
                 why += "; but the 4h SAR is still under price"
             out["rows"].append({"up4": up4, "base": base, "side": side, "pct": pct, "qv": qv, "state": st,
                                 "score": sc, "why": why, "price": f["close"], "mid": f["mid"],
-                                "sar": f["sar"], "hh12": f["hh12"], "ll12": f["ll12"]})
+                                "sar": f["sar"], "hh12": f["hh12"], "ll12": f["ll12"],
+                                "atr": f["atr"], "comp": f["comp"], "last": float(df["close"].iloc[-1])})
     if store:
         try:
             from triggers import db
