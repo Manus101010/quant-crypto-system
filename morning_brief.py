@@ -287,12 +287,22 @@ def _universe_warning() -> str:
     return ""
 
 
-def build_brief(new_trades: str = "") -> str:
+def _grid_week() -> str:
+    try:
+        from desk import grid_ideas
+        return grid_ideas.weekly_line()
+    except Exception as exc:                       # noqa: BLE001
+        log.debug("grid ideas week failed: %s", exc)
+        return ""
+
+
+def build_brief(new_trades: str = "", grid: str = "") -> str:
     """6 Nov 2026 rewrite: short, plain, Bybit first. No dollar results, no command
     list, no internal state (deactivated setups, deployment score)."""
     tdb.init_db()
-    parts = [_date_line(), _btc_line(), new_trades, _new_trades(), _movers_short(),
-             _results_line(), _week_short(), _universe_warning(),
+    # grid: the Grid ideas section (desk/grid_ideas.py); the old movers summary only if it failed
+    parts = [_date_line(), _btc_line(), new_trades, _new_trades(), grid or _movers_short(),
+             _results_line(), _grid_week(), _week_short(), _universe_warning(),
              "<i>/help lists the commands.</i>"]
     return "\n\n".join(p for p in parts if p)
 

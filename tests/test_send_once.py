@@ -128,7 +128,7 @@ def test_brief_still_goes_out_when_plans_cannot_be_saved(store, monkeypatch):
     monkeypatch.setattr(autoscan, "_brief_due", lambda: dt.datetime(2026, 12, 17, 20, 0))
     monkeypatch.setattr(autoscan, "due", lambda: [])
     monkeypatch.setattr(td, "prepare", lambda header=None: ("TRADES", RECS))
-    monkeypatch.setattr(morning_brief, "build_brief", lambda new_trades="": f"brief[{new_trades}]")
+    monkeypatch.setattr(morning_brief, "build_brief", lambda new_trades="", grid="": f"brief[{new_trades}]")
     monkeypatch.setattr(telegram, "is_configured", lambda: True)
     sent = []
     monkeypatch.setattr(telegram, "send_message_status", lambda m: sent.append(m) or "ok")
