@@ -69,7 +69,7 @@ English reasons. Every block is logged and stored in app_state `sentinel:<YYYY-M
 | R1 switched off | agent switched off by hand, or its setup deactivated (Validation page) |
 | R2 self check | the agent's own validators (above) |
 | R3 schema | every field the message needs |
-| R4 prices sane | entry within 2% of the live price |
+| R4 trade risk | the planned position (planned_position) loses at most 25% of the margin at the stop, slip and fees included, and liquidation sits beyond the stop. (An "entry vs live price" check was removed: the entry is the live price, and a move past the plan's validity is already a skip in trade_digest.plan_for.) |
 | R5 stop | correct side, 1% to 60% from the entry; trade TP on the right side |
 | R6 grid risk | stop beyond the range edge, liquidation beyond the stop at the stated leverage, worst case at the stop <= 25% of the margin, leverage 3x to 5x, margin <= the position margin |
 | R7 regime | the BTC trend the setup formed in (when recorded) is one the agent trades in; Tailwind only with the long gate open |
@@ -84,7 +84,10 @@ English reasons. Every block is logged and stored in app_state `sentinel:<YYYY-M
 Stages: the **arm stage** (R1, R2, R5, R6, R7) runs in `triggers/scan.py` (Dusk,
 Ricochet) and `triggers/scan4h.py` (Vesper) before a signal is armed and fails OPEN (the
 message stage checks again). The **message stage** runs all rules. Blocked trades are
-listed as "Held back by Sentinel" and marked skipped, so they never go out later.
+listed as "Held back by Sentinel". A block that can clear by the next slot (open positions
+cap, stale or missing data, a failed check, no live price) is TRANSIENT: the trade stays
+pending and is offered again at the next slot until trade_digest.MAX_AGE_H (30h), and its
+held line is shown once. Every other block is PERMANENT and the trade is marked skipped.
 
 The optional LLM desk (`DESK_ENABLED`, off) is only a hook here (`second_opinion`): it may
 block, never add, and its failure never blocks anything. It is not wired on.

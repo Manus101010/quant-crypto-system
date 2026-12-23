@@ -29,6 +29,19 @@ def _notes(idea) -> tuple:
     return tuple(idea.warnings)
 
 
+def _first_time_held(ref) -> bool:
+    """True the first time a trade is held back for a transient reason. Best effort."""
+    try:
+        from triggers import db as tdb
+        key = f"held_shown:{ref}"
+        if tdb.get_state(key):
+            return False
+        tdb.set_state(key, "1")
+    except Exception as exc:                  # noqa: BLE001
+        log.warning("herald: held line memory unavailable (%s)", exc)
+    return True
+
+
 def trade_section(review, market: Market, header: str = "Today's trades") -> tuple[str, list]:
     import trade_digest as td
     try:
@@ -47,10 +60,18 @@ def trade_section(review, market: Market, header: str = "Today's trades") -> tup
         skipped.append(coin)
         recs.append(("skip", tid, None))
     held = []
+    from agents.sentinel import is_transient
     for idea, reasons in review.blocked:
-        if idea.kind == TRADE and idea.ref is not None:
-            held.append(f"{idea.agent} · {idea.coin} ({reasons[0]})")
-            recs.append(("skip", idea.ref, None))
+        if idea.kind != TRADE or idea.ref is None:
+            continue
+        if is_transient(reasons):
+            # stays pending (no record): offered again next slot until MAX_AGE_H.
+            # The held line is shown once per trade, not every slot.
+            if _first_time_held(idea.ref):
+                held.append(f"{idea.agent} · {idea.coin} ({reasons[0]}; will retry)")
+            continue
+        held.append(f"{idea.agent} · {idea.coin} ({reasons[0]})")
+        recs.append(("skip", idea.ref, None))
     return td.wrap(cards, skipped, header, held), recs
 
 

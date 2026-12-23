@@ -8,7 +8,11 @@ Rules (docs/AGENTS_TEAM.md has the same list):
   R2  self check         the agent's own validators (stop side, stop band, fresh data,
                          coin on the Bybit list, its own rule checks)
   R3  schema             every field the message needs is there
-  R4  prices sane        entry within PRICE_TOL_PCT of the live price
+  R4  trade risk         a trade sized by planned_position loses at most 25% of the margin
+                         at the stop (slip and fees included) and its liquidation sits
+                         beyond the stop. (The old "entry vs live price" check was removed:
+                         the entry IS the live price, and a move past the plan's validity
+                         is already a skip in trade_digest.plan_for.)
   R5  stop               on the correct side, between 1% and 60% from the entry
   R6  grid risk          stop beyond the range edge, liquidation beyond the stop at the
                          stated leverage, worst case at the stop <= 25% of the margin,
@@ -31,6 +35,11 @@ Rules (docs/AGENTS_TEAM.md has the same list):
 An optional second opinion (the LLM desk, config.DESK_ENABLED) can be passed in; it is
 off by default, may only block, and its failure never blocks anything.
 
+Transient vs permanent: a block for a reason that can clear by the next slot (the open
+positions cap, stale or missing data, a failed check) is TRANSIENT: the trade stays
+pending and is offered again at the next slot until trade_digest.MAX_AGE_H. Every other
+block is PERMANENT and the trade is marked skipped (it never goes out later).
+
 Deterministic: same ideas and same book give the same verdicts.
 """
 from __future__ import annotations
@@ -43,7 +52,8 @@ from dataclasses import dataclass, field
 from agents.base import GRID, MAX_STOP_PCT, MIN_STOP_PCT, TRADE, Idea, Market, finite, log
 from agents.specialists import PRIORITY, by_name
 
-PRICE_TOL_PCT = 2.0           # entry vs the live price
+TRANSIENT_MARKERS = ("check failed", "open positions", "prices ", "data ", "no data time",
+                     "unavailable")
 MAX_GRID_IDEAS = 3            # desk/grid_ideas.MAX_IDEAS
 GRID_LEV_MIN, GRID_LEV_MAX = 3, 5
 PAPER_AVG_R = -0.2            # last-20 average below this: paper only (R14)
@@ -53,11 +63,19 @@ AUDIT_KEEP = 200              # blocked entries kept per day in sentinel:<date>
 OFF_KEY = "agents:off"        # app_state: JSON list of agent names switched off by hand
 
 
+def is_transient(reasons: list[str]) -> bool:
+    """True when EVERY reason can clear by the next slot (see the module doc)."""
+    return bool(reasons) and all(any(m in r for m in TRANSIENT_MARKERS) for r in reasons)
+
+
 @dataclass
 class Review:
     approved: list = field(default_factory=list)
     blocked: list = field(default_factory=list)          # [(Idea, [reasons])]
     notes: list = field(default_factory=list)            # rule-level notes (book unavailable...)
+
+    def transient(self, idea: Idea) -> bool:
+        return is_transient(self.reasons_for(idea))
 
     def reasons_for(self, idea: Idea) -> list[str]:
         for i, rs in self.blocked:
@@ -129,7 +147,7 @@ class Sentinel:
         miss = [k for k in need if getattr(idea, k) in (None, "")]
         return [f"missing {', '.join(miss)}"] if miss else []
 
-    def prices_sane(self, idea: Idea, market: Market) -> list[str]:
+    def numbers(self, idea: Idea) -> list[str]:
         nums = {"entry": idea.entry, "stop": idea.stop}
         if idea.kind == GRID:
             nums.update(lo=idea.lo, hi=idea.hi)
@@ -138,15 +156,27 @@ class Sentinel:
             return [f"{', '.join(bad)} not a positive number"]
         if idea.target is not None and not finite(idea.target):
             return ["target not a positive number"]
-        live = None
-        if idea.kind == GRID:
-            live = (idea.payload or {}).get("entry")     # the board's last price
-        else:
-            live = market.price(idea.symbol) if market else None
-        if live and abs(idea.entry / live - 1) * 100 > PRICE_TOL_PCT:
-            return [f"entry {idea.entry:g} is {abs(idea.entry / live - 1) * 100:.1f}% from the "
-                    f"live price {live:g} (limit {PRICE_TOL_PCT:g}%)"]
         return []
+
+    def trade_risk(self, idea: Idea) -> list[str]:
+        """R4: the planned position at the stop loses <= MAX_LOSS_PCT_OF_MARGIN of the margin
+        (with slip and fees) and liquidation sits beyond the stop."""
+        if idea.kind != TRADE or not finite(idea.entry, idea.stop):
+            return []
+        from guard.preflight import DEFAULT_MMR, liq_price
+        from triggers.outcomes import planned_position
+        pos = planned_position(idea.entry, idea.stop)
+        if not pos:
+            return ["no position size for this stop"]
+        margin = float(_cfg("POSITION_MARGIN_USD", 150.0))
+        cap = margin * float(_cfg("MAX_LOSS_PCT_OF_MARGIN", 25.0)) / 100
+        out = []
+        if pos["worst_loss"] > cap + 1e-6:
+            out.append(f"worst case at the stop ${pos['worst_loss']:.2f} above ${cap:.2f}")
+        liq = liq_price(idea.side, pos["notional"] / idea.entry, idea.entry, pos["margin"], DEFAULT_MMR)
+        if math.isfinite(liq) and ((idea.short and liq <= idea.stop) or (not idea.short and liq >= idea.stop)):
+            out.append(f"liquidation {liq:g} before the stop {idea.stop:g} at {pos['leverage']}x")
+        return out
 
     def stop_rules(self, idea: Idea) -> list[str]:
         if not finite(idea.entry, idea.stop):
@@ -259,7 +289,8 @@ class Sentinel:
             reasons.append(f"{agent.setup_label} is switched off")
         reasons += [f"self check: {r}" for r in agent.self_check(idea, market)]
         reasons += self.schema(idea) if stage == "message" else []
-        reasons += self.prices_sane(idea, market) if stage == "message" else []
+        reasons += self.numbers(idea)
+        reasons += self.trade_risk(idea)
         reasons += self.stop_rules(idea)
         reasons += self.grid_risk(idea)
         reasons += self.regime(idea, agent, market)

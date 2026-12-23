@@ -185,9 +185,13 @@ def test_r3_schema(store):
     assert any("missing" in r for r in reasons(review([grid(worst=None)]), "XYZ"))
 
 
-def test_r4_entry_vs_live_price(store):
-    m = market(prices={"ZEC-USD": 104.0})
-    assert any("from the live price" in r for r in reasons(review([trade()], m), "ZEC"))
+def test_r4_trade_worst_case_and_liquidation(store, monkeypatch):
+    assert reasons(review([trade()]), "ZEC") == []                          # sized by planned_position: fine
+    monkeypatch.setattr("triggers.outcomes.planned_position", lambda e, s: {
+        "leverage": 50, "margin": 50.0, "notional": 2500.0, "frac": 0.1, "risk_usd": 250.0, "worst_loss": 260.0})
+    rs = reasons(review([trade()]), "ZEC")
+    assert any("worst case" in r for r in rs) and any("liquidation" in r for r in rs)
+    assert not S.is_transient(rs)
 
 
 def test_r5_stop_side_and_band(store):
@@ -430,3 +434,112 @@ def test_end_to_end_on_a_scratch_database(tmp_path, monkeypatch):
     assert "Dusk · Short ZEC" in c.trades
     assert td.deliver(c.trades, c.recs, send=lambda m: "ok") == "ok"
     assert team.compose(market=mk()).trades == ""                       # sent once (PR #19)
+
+
+# ── audit fixes: transient blocks retry, never skip ───────────────────────────
+def test_open_positions_cap_holds_trades_for_the_next_slot_never_skips(store, monkeypatch):
+    """Auditor case: 9 open trades you took, 4 valid DS signals. The old path sent 4 plans;
+    the team sends 1 (cap 10) and must keep the other 3 pending, then offer them."""
+    import trade_digest as td
+    from triggers import db as tdb
+    day1, day2 = NOW - dt.timedelta(hours=26), NOW - dt.timedelta(hours=3)
+    sig = [row(1, "AAA", fired=day1), row(2, "BBB", fired=day1), row(3, "CCC", fired=day2), row(4, "DDD", fired=day2)]
+    px = {f"{c}-USD": 100.0 for c in ("AAA", "BBB", "CCC", "DDD")}
+    monkeypatch.setattr(td, "pending", lambda now=None: list(sig))
+    old, old_recs = td.prepare(NOW, prices=px)
+    assert sum(1 for r in old_recs if r[0] == "plan") == 4
+    open9 = [{"id": 100 + k, "symbol": f"Q{k}-USD", "taken": 1, "created_at": "2026-12-01"} for k in range(9)]
+    monkeypatch.setattr(tdb, "get_fired_trades", lambda open_only=False: open9)
+    c = team.compose(market=market(sig, prices=px))
+    assert [i for k, i, _ in c.recs if k == "plan"] == [1]
+    assert not any(k == "skip" for k, _, _ in c.recs)                         # nothing skipped for good
+    assert c.trades.count("will retry") == 3
+    rest = sig[1:]
+    monkeypatch.setattr(tdb, "get_fired_trades", lambda open_only=False: open9 + [
+        {"id": 1, "symbol": "AAA-USD", "taken": 1, "created_at": "2026-12-23"}])   # he took AAA: book full
+    c2 = team.compose(market=market(rest, prices=px))                         # held again, line not repeated
+    assert c2.recs == [] and "will retry" not in c2.trades
+    monkeypatch.setattr(tdb, "get_fired_trades", lambda open_only=False: open9[:5])
+    c3 = team.compose(market=market(rest, prices=px))                         # slots freed: offered
+    assert sorted(i for k, i, _ in c3.recs if k == "plan") == [2, 3, 4]
+
+
+def test_no_live_price_is_retried_not_skipped(store):
+    m = market([row(1, "ZEC")], prices={})
+    c = team.compose(market=m)
+    assert c.recs == [] and m.unpriced == [(1, "ZEC", "Dusk")]
+
+
+def test_permanent_block_is_skipped_once_and_for_all(store):
+    c = team.compose(market=market([row(1, "ZEC", basket_cap=True)], prices={"ZEC-USD": 100.0}))
+    assert ("skip", 1, None) in c.recs and "will retry" not in c.trades
+    assert S.is_transient(["cap: 10 open positions"]) and S.is_transient(["check failed (KeyError)"])
+    assert not S.is_transient(["cap: 10 open positions", "self check: stop below the entry"])
+
+
+# ── run_due through the REAL team (only the network is stubbed) ───────────────
+@pytest.fixture
+def live_db(tmp_path, monkeypatch):
+    from triggers import db as tdb
+    if tdb.get_state.__module__.endswith("supastore"):
+        pytest.skip("Supabase configured")
+    monkeypatch.setattr(tdb, "DB_PATH", tmp_path / "t.db")
+    import pandas as pd
+    from desk import grid_ideas as gi
+    from triggers import autoscan
+    from utils import exchange as X, telegram
+    monkeypatch.setattr(autoscan, "_sections", autoscan._real_sections)
+    monkeypatch.setattr("triggers.scan.effective_deactivated", lambda: set())
+    # network stubs: candles, the movers board, the long gate, the Bybit list, Telegram
+    def ohlcv(symbol, timeframe="1h", limit=3, exchange=None, **k):
+        idx = pd.date_range(end=pd.Timestamp.utcnow().floor("h").tz_localize(None), periods=limit, freq="1h")
+        return pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1.0}, index=idx)
+    monkeypatch.setattr(X, "get_ohlcv", ohlcv)
+    def board(now=None):
+        b = gboard()
+        b["t"] = dt.datetime.utcnow().isoformat(timespec="minutes")
+        return b, ""
+    monkeypatch.setattr(gi, "load_board", board)
+    monkeypatch.setattr(gi, "_longs_ok", lambda: False)
+    monkeypatch.setattr(gi, "bybit_universe", lambda: COINS)
+    monkeypatch.setattr(autoscan, "_ds4_before_message", lambda *a, **k: None)
+    monkeypatch.setattr(autoscan, "_run_ds4", lambda now=None: False)
+    monkeypatch.setattr(autoscan, "due", lambda now=None: [])
+    sent = []
+    monkeypatch.setattr(telegram, "is_configured", lambda: True)
+    monkeypatch.setattr(telegram, "send_message_status", lambda m: sent.append(m) or "ok")
+    monkeypatch.setattr(telegram, "send_message", lambda m, **k: sent.append(m) or True)
+    tid = tdb.add_trigger(symbol="ZEC-USD", condition_type="enter_now_short", condition_value=100.0,
+                          condition_json=json.dumps({"quiet": True, "atr": 2.0}), setup_label=NS.DIST,
+                          setup_category="momentum", direction="short", timeframe="1d", ref_price=100.0,
+                          entry=100.0, target=None, stop=110.0, rr=2.0, composite=80,
+                          expires_at="2099-01-01", note="")
+    tdb.mark_fired(tid, 100.0)
+    return tdb, autoscan, sent, tid
+
+
+def test_run_due_330pm_digest_through_the_real_team(live_db, monkeypatch):
+    tdb, autoscan, sent, tid = live_db
+    monkeypatch.setattr(autoscan, "_digest_due", lambda now=None: (
+        None if tdb.get_state("digest:15:30") else ("digest:15:30", dt.datetime(2026, 12, 17, 4, 30))))
+    monkeypatch.setattr(autoscan, "_brief_due", lambda now=None: None)
+    autoscan.run_due()
+    msgs = [m for m in sent if "Today's trades" in m]
+    assert len(msgs) == 1 and "Dusk · Short ZEC" in msgs[0] and "Undertow · XYZ: Short grid" in msgs[0]
+    assert tdb.get_state(f"plan:{tid}") and tdb.get_state("grid_ideas:index")
+    autoscan.run_due()                                                        # same slot: never twice
+    assert len([m for m in sent if "Today's trades" in m]) == 1
+
+
+def test_run_due_7am_brief_through_the_real_team(live_db, monkeypatch):
+    tdb, autoscan, sent, tid = live_db
+    import morning_brief
+    for name in ("_btc_line", "_movers_short", "_results_line", "_week_short", "_universe_warning", "_new_trades"):
+        monkeypatch.setattr(morning_brief, name, lambda *a, **k: "")         # their own market fetches
+    monkeypatch.setattr(autoscan, "_digest_due", lambda now=None: None)
+    monkeypatch.setattr(autoscan, "_brief_due", lambda now=None: (
+        None if tdb.get_state("brief:daily") else dt.datetime(2026, 12, 17, 20, 0)))
+    autoscan.run_due()
+    briefs = [m for m in sent if "New trades" in m]
+    assert len(briefs) == 1 and "Dusk · Short ZEC" in briefs[0] and "Undertow · XYZ" in briefs[0]
+    assert tdb.get_state(f"plan:{tid}")

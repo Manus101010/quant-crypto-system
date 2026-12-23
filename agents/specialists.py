@@ -51,6 +51,11 @@ class TradeAgent(SpecialistAgent):
                 continue
             coin = t["symbol"].replace("-USD", "")
             px = market.price(t["symbol"])
+            if px is None and td.age_hours(t, market.now) <= td.MAX_AGE_H:
+                # no live price is a fetch problem, not a verdict: leave it pending for the
+                # next slot (it is skipped once older than MAX_AGE_H, as before)
+                market.unpriced.append((t["id"], coin, self.name))
+                continue
             plan = td.plan_for(t, px) if px and td.age_hours(t, market.now) <= td.MAX_AGE_H else None
             if not plan:
                 market.trade_skips.append((t["id"], coin, self.name))

@@ -196,6 +196,7 @@ class Market:
         self._book_loaded = False
         self.trade_skips: list[tuple] = []      # (trigger id, coin, agent): no plan worth placing
         self.grid_skips: list[tuple] = []       # (coin, why): sizing failed
+        self.unpriced: list[tuple] = []         # (trigger id, coin, agent): no live price, retried
 
     # ── candles and prices ────────────────────────────────────────────────────
     def candles(self, symbol: str, timeframe: str, limit: int):
