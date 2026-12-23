@@ -67,10 +67,12 @@ _SETUP_PLAIN = {
     "Williams %R Oversold":       "a dip to an oversold level inside an uptrend",
     "Distribution Short":         "a coin that ran up hard, went quiet and is slipping to the bottom of its range",
     "Downtrend Bounce Fade":      "a sharp bounce in a downtrending coin that is losing steam",
+    "Distribution Short 4h":      ("on the 4 hour chart, a coin that ran up hard, went quiet and is "
+                                   "slipping to the bottom of its range, while Bitcoin is in an uptrend"),
 }
 
 
-_NO_GRID = {"Distribution Short", "Downtrend Bounce Fade"}
+_NO_GRID = {"Distribution Short", "Downtrend Bounce Fade", "Distribution Short 4h"}
 
 
 def _why_plain(trg: dict) -> str:
@@ -91,6 +93,8 @@ def _why_plain(trg: dict) -> str:
     if kind == "mr_reversal_short":
         return "It had run up too far and has just started to turn back down."
     if kind == "enter_now_short":
+        if cond.get("timeframe") == "4h":
+            return "The last 4 hour candle completed the setup. The research enters right away."
         return "Yesterday's daily close completed the setup. The research enters right away."
     return "Its trigger condition was met."
 
@@ -512,7 +516,8 @@ def _evaluate(trg: dict, ind: dict) -> tuple[str, str]:
         if atr and k and cap and k * atr / price * 100 > cap:
             return ("invalidate", f"re-anchored stop would be {k * atr / price * 100:.0f}% away "
                                   f"(cap {cap:.0f}%)")
-        return ("fire", "research setup on the daily close; enter now")
+        return ("fire", "research setup on the " + ("4h" if cond.get("timeframe") == "4h" else "daily")
+                + " close; enter now")
 
     if kind == "breakdown":
         if stop and price >= stop:

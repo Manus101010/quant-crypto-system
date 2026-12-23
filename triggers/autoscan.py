@@ -50,8 +50,9 @@ def due(now_utc: _dt.datetime | None = None) -> list[tuple[str, _dt.datetime]]:
 def seconds_to_next(now_utc: _dt.datetime | None = None) -> float:
     """Seconds until the next scheduled slot (lets the monitor wake on time)."""
     now_utc = now_utc or _dt.datetime.now(_dt.timezone.utc)
-    from config import BRIEF_SCHEDULE, DIGEST_SCHEDULE
-    slots = [(tz, hhmm) for _, tz, hhmm in AUTO_SCAN_SCHEDULE] + [BRIEF_SCHEDULE, *DIGEST_SCHEDULE]
+    from config import BRIEF_SCHEDULE, DIGEST_SCHEDULE, DS4_SCHEDULE
+    slots = ([(tz, hhmm) for _, tz, hhmm in AUTO_SCAN_SCHEDULE] + [BRIEF_SCHEDULE, *DIGEST_SCHEDULE]
+             + list(DS4_SCHEDULE))
     nxt = min(_slot_time(tz, hhmm, now_utc) + _dt.timedelta(days=1) for tz, hhmm in slots)
     return max(0.0, (nxt - now_utc).total_seconds())
 
@@ -183,6 +184,55 @@ def _digest_due(now_utc=None):
     return None
 
 
+DS4_CATCH_UP_MIN = 90       # a 4h scan more than 90 min late is skipped (next bar is soon)
+DS4_STATE = "autoscan:ds4"
+
+
+def _ds4_due(now_utc=None):
+    """The 4h scan slot (00:05, 04:05, ... UTC) due now, or None."""
+    from config import DS4_SCHEDULE
+    now_utc = now_utc or _dt.datetime.now(_dt.timezone.utc)
+    if not DS4_SCHEDULE:
+        return None
+    slot = max(_slot_time(tz, hhmm, now_utc) for tz, hhmm in DS4_SCHEDULE)
+    if now_utc - slot > _dt.timedelta(minutes=DS4_CATCH_UP_MIN):
+        return None
+    last = tdb.get_state(DS4_STATE)
+    return None if (last and last >= slot.isoformat()) else slot
+
+
+def _run_ds4(now_utc=None) -> bool:
+    """Distribution Short 4h scan, fully isolated: any error is logged (and told once a
+    day on Telegram) and never reaches the daily scans, the trade messages or the poll."""
+    try:
+        slot = _ds4_due(now_utc)
+        if not slot:
+            return False
+        # Mark first: a crash mid scan must not retry a 500 coin download every poll.
+        tdb.set_state(DS4_STATE, slot.isoformat())
+    except Exception as exc:                          # noqa: BLE001
+        log.error("ds4: schedule check failed — %s", exc)
+        return False
+    try:
+        from triggers.scan4h import run_ds4_scan
+        res = run_ds4_scan()
+        log.info("ds4: slot %s, BTC %s, %d scanned, %d hit(s), %d armed", slot.isoformat(),
+                 res.get("btc"), res.get("scanned", 0), len(res.get("hits") or []),
+                 len(res.get("armed") or []))
+        return True
+    except Exception as exc:                          # noqa: BLE001
+        log.error("ds4: 4h scan failed — %s", exc)
+        try:
+            day = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+            if not tdb.get_state(f"ds4:fail_notice:{day}"):
+                tdb.set_state(f"ds4:fail_notice:{day}", "1")
+                telegram.send_message(f"⚠️ The 4 hour scan failed ({type(exc).__name__}). "
+                                      "The daily scans and trade messages are not affected.")
+        except Exception:                             # noqa: BLE001
+            pass
+        return False
+
+
 def run_due() -> list[str]:
     """Run every scan slot (and the morning brief, and the trade messages) that's due now."""
     ran = []
@@ -238,4 +288,8 @@ def run_due() -> list[str]:
         except Exception as exc:                      # noqa: BLE001
             log.error("autoscan: %s failed — %s", name, exc)
             telegram.send_message(f"⚠️ Auto-scan ({name}) failed: {exc}")
+    # After the daily scans: they clear the armed set, so a DS4 arm made first would be
+    # cancelled before the poll could fire it. Isolated: never raises.
+    if _run_ds4():
+        ran.append("ds4")
     return ran

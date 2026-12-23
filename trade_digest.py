@@ -15,6 +15,9 @@ still worth placing (each trade once, in the first slot after it fires), levels
 from the price right now:
   Distribution Short: stop = the signal's stop; take profit = 2x that risk below;
                       trailing stop distance = 3.5 x the signal ATR; close after 60 days.
+  Distribution Short 4h (research/always_on, BTC UP only): the same, with the 4h
+                      signal ATR for the trail and close after 10 days. The card says
+                      "(4h setup)" so it can be told apart.
   Downtrend Bounce Fade: its own stop and target, 10 days (kept only with 1R of room;
                       not re-tested at the 6h delay).
 The plan is saved (app_state "plan:<id>") and the outcome tracker grades the trade
@@ -36,7 +39,10 @@ TP_R = 2.0
 TRAIL_ATR = 3.5          # config.BYBIT_TRAIL["Distribution Short"]
 MAX_DAYS = 60
 MAX_AGE_H = 30           # a fire older than this is stale: skipped, not offered
-DIGEST_SETUPS = ("Distribution Short", "Downtrend Bounce Fade")
+DS4 = "Distribution Short 4h"    # research/always_on: 4h candles, BTC UP only, 10 days
+DS4_MAX_DAYS = 10
+DIGEST_SETUPS = ("Distribution Short", "Downtrend Bounce Fade", DS4)
+_TRAILING = {"Distribution Short": MAX_DAYS, DS4: DS4_MAX_DAYS}
 
 
 def _p(x: float) -> str:
@@ -52,9 +58,10 @@ def plan_for(t: dict, price: float) -> dict | None:
     if not stop or stop <= price:
         return None                              # already through its stop
     trail = None
-    if t.get("setup_label") == "Distribution Short":
+    if t.get("setup_label") in _TRAILING:
+        # DS and DS4: TP 2R, trail 3.5 x the signal ATR (4h ATR for DS4)
         target = price - TP_R * (stop - price)
-        days = MAX_DAYS
+        days = _TRAILING[t["setup_label"]]
         atr = _cond(t).get("atr")
         try:
             trail = TRAIL_ATR * float(atr) if atr else None
@@ -231,8 +238,9 @@ def prepare(now: dt.datetime | None = None, *, prices: dict | None = None,
         pos = planned_position(plan["entry"], plan["stop"]) if planned_position else None
         size = f"${pos['margin']:.0f} margin at {pos['leverage']}x" if pos else "your normal size"
         trail = f" · Trailing stop {_p(plan['trail'])}" if plan.get("trail") else ""
+        tf = " (4h setup)" if t.get("setup_label") == DS4 else ""
         cards.append(
-            f"🔴 <b>Short {coin}</b>\n"
+            f"🔴 <b>Short {coin}</b>{tf}\n"
             f"Entry {_p(plan['entry'])} · Stop {_p(plan['stop'])} · Take profit {_p(plan['target'])}{trail}\n"
             f"{size}, Isolated. Close after {plan['max_hold']} days if still open.")
         recs.append(("plan", t["id"], json.dumps({**plan, "at": now.isoformat()})))
