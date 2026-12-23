@@ -46,8 +46,8 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
-BUM = Path("/tmp/claude-0/-home-claude/f9afb357-b96a-5c99-93e3-0ac2bb39e920/scratchpad/bum")
 import os
+BUM = Path(os.environ.get("BUM_DIR", "/home/claude/bum"))
 MIN_DVOL = float(os.environ.get("MY_EDGE_MIN_DVOL", 10e6))   # Binance 30d avg daily quote volume
 MIN_STOP, MAX_STOP = 0.010, 0.08
 COSTS = {"taker": 0.0036, "maker": 0.0011}
@@ -105,7 +105,7 @@ def load(sym: str) -> pd.DataFrame | None:
     k["fund"] = f.reindex(k.index + pd.Timedelta(hours=1)).fillna(0.0).to_numpy() if len(f) else 0.0
     k["dvol30"] = k["quote_volume"].rolling(24 * 30, min_periods=24 * 20).mean() * 24
     k["age_h"] = np.arange(len(k))
-    k["dead"] = k.index[-1] < pd.Timestamp("2026-10-20")
+    k["dead"] = k.index[-1] < pd.Timestamp(os.environ.get("DEAD_BEFORE", "2026-10-20"))
     return k
 
 
