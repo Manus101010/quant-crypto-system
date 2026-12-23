@@ -27,12 +27,18 @@ import pandas as pd
 
 DIST = "Distribution Short"
 FADE = "Downtrend Bounce Fade"
-LABELS = {DIST, FADE}
+# Distribution Short on complete 4h candles, BTC daily trend UP only (research/always_on,
+# pre-registered 23 Dec 2026: BTC UP out of sample n 616, PF 1.34 vs random 1.00, t 2.87).
+DIST4 = "Distribution Short 4h"
+LABELS = {DIST, FADE, DIST4}
 
 DESCRIPTIONS = {
     DIST: ("Ran up hard, has gone quiet (volatility in the bottom 10% of 6 months) and is "
            "slipping to the bottom of its range. Supply is absorbing demand; the next "
            "expansion tends to be down. Short, trail the stop."),
+    DIST4: ("Ran up hard, has gone quiet on the 4 hour chart and is slipping to the bottom "
+            "of its recent range while Bitcoin is in an uptrend. Short, trail the stop, "
+            "close within 10 days."),
     FADE: ("A sharp bounce in a coin that is below its 200-day trend, now losing steam. "
            "Relief rallies like this are mostly short covering. Short, take profit at the "
            "20 EMA (usually within ~4 days)."),
@@ -145,6 +151,100 @@ def latest(df: pd.DataFrame, btc_close: pd.Series | None) -> dict | None:
             "max_hold": int(row["max_hold"]), "atr": float(row["atr"]),
             "tp_r": None if pd.isna(row["tp_r"]) else float(row["tp_r"]),
             "close": float(df["close"].iloc[-1])}
+
+
+# ── Distribution Short 4h (DS4) ──────────────────────────────────────────────
+BAR_4H = pd.Timedelta(hours=4)
+DIST4_TRAIL_ATR = 3.5
+DIST4_TP_R = 2.0
+DIST4_MAX_HOLD_DAYS = 10
+
+
+def _utc_naive(ts=None) -> pd.Timestamp:
+    t = pd.Timestamp(ts) if ts is not None else pd.Timestamp.now("UTC")
+    if t.tzinfo is not None:
+        t = t.tz_convert("UTC").tz_localize(None)
+    return t
+
+
+def closed_4h(df: pd.DataFrame, now=None) -> pd.DataFrame:
+    """Only COMPLETE 4h candles (index = bar open, UTC): a bar is kept once
+    open + 4h <= now. Exchanges return the forming candle last; it is dropped."""
+    if df is None or len(df) == 0:
+        return df
+    idx = pd.DatetimeIndex(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None)
+    return df[(idx + BAR_4H) <= _utc_naive(now)]
+
+
+def btc_regime_4h(btc_daily_close: pd.Series | None, index) -> pd.Series:
+    """BTC daily trend (btc_trend) for each 4h bar, taken from the last DAILY bar that
+    closed before the 4h bar closed (research/always_on: day = close.normalize() - 1 day).
+    A missing day reads "NA", which never trades (fail closed)."""
+    index = pd.DatetimeIndex(index)
+    if btc_daily_close is None or len(btc_daily_close) == 0:
+        return pd.Series("NA", index=index)
+    b = btc_daily_close.copy()
+    bi = pd.DatetimeIndex(b.index)
+    if bi.tz is not None:
+        bi = bi.tz_convert("UTC").tz_localize(None)
+    b.index = bi.normalize()
+    b = b[~b.index.duplicated(keep="last")].sort_index()
+    lab = btc_trend(b)
+    day = (index + BAR_4H).normalize() - pd.Timedelta(days=1)
+    return pd.Series(lab.reindex(day).to_numpy(), index=index).fillna("NA")
+
+
+def detect_4h(df: pd.DataFrame, btc_daily_close: pd.Series | None,
+              qv_factor: float | None = None) -> pd.DataFrame:
+    """The exact Distribution Short rules on 4h bars (same bar counts: 120 x 4h return,
+    50/200 x 4h SMAs, Bollinger width rank over 180 x 4h, 20 x 4h range), FIRST quiet
+    bar only, and only while BTC's daily trend is UP (it lost in MIXED and DOWN).
+    Pass complete bars only (closed_4h). Columns as detect()."""
+    x = _ind(df)
+    out = pd.DataFrame(index=df.index, data={"label": None, "stop": np.nan, "target": np.nan,
+                                              "trail_atr": np.nan, "max_hold": np.nan,
+                                              "tp_r": np.nan})
+    out["atr"] = x["atr"]
+    if btc_daily_close is None or len(x) < 205:
+        return out
+    qf = float(qv_factor) if qv_factor else float(QV_SOURCE_FACTOR or 1.0)
+    reg = btc_regime_4h(btc_daily_close, x.index)
+    post_up = (x["ret120"] >= 0.50) | (x["sma50"] > x["sma200"])
+    coiled = (x["bbw_pct"] <= 0.10) & post_up
+    first = coiled & ~coiled.shift(fill_value=False)
+    lower_half = x["c"] < (x["hh20p"] + x["ll20p"]) / 2
+    ds = (first & lower_half & (reg == "UP") & (x["qvol20"] >= DIST_MIN_QV / qf)
+          & x["sma200"].notna()).fillna(False).to_numpy(dtype=bool)
+    out.loc[ds, "label"] = DIST4
+    out.loc[ds, "stop"] = (x["c"] + DIST4_TRAIL_ATR * x["atr"])[ds]
+    out.loc[ds, "trail_atr"] = DIST4_TRAIL_ATR
+    out.loc[ds, "max_hold"] = DIST4_MAX_HOLD_DAYS
+    out.loc[ds, "tp_r"] = DIST4_TP_R
+    return out
+
+
+def latest_4h(df: pd.DataFrame, btc_daily_close: pd.Series | None, now=None,
+              qv_factor: float | None = None) -> dict | None:
+    """DS4 on the most recent COMPLETE 4h bar, or None. The bar must be the one that
+    closed at the last 4h boundary before `now` (a coin with stale candles is skipped)."""
+    if df is None or len(df) == 0:
+        return None
+    now = _utc_naive(now)
+    d = closed_4h(df, now)
+    if d is None or len(d) < 206:
+        return None
+    last_open = _utc_naive(d.index[-1])
+    if last_open + BAR_4H != now.floor("4h"):
+        return None                               # not the bar that just closed
+    row = detect_4h(d, btc_daily_close, qv_factor).iloc[-1]
+    if row["label"] != DIST4:
+        return None
+    return {"label": DIST4, "stop": float(row["stop"]), "target": None,
+            "trail_atr": DIST4_TRAIL_ATR, "max_hold": DIST4_MAX_HOLD_DAYS,
+            "atr": float(row["atr"]), "tp_r": DIST4_TP_R,
+            "close": float(d["close"].iloc[-1]), "bar_open": last_open.isoformat()}
 
 
 def restop(entry: float, atr: float | None, trail_atr: float | None,

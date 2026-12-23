@@ -2,6 +2,15 @@
 
 Newest first. Each line says what was decided, why, and what would change it.
 
+## 24 Dec 2026: Distribution Short 4h, and no forced signals in a downtrend
+
+| Area | Decision | Why | Revisit when |
+| --- | --- | --- | --- |
+| Distribution Short 4h (DS4) | ADD as a live setup: the exact Distribution Short rules on complete 4h candles (same bar counts), short, stop 3.5 x 4h ATR, 3.5 x 4h ATR trail, take profit 2R, close after 10 days. Only when BTC's daily trend is UP | research/always_on/run.py (pre-registered, branch research/always-on): BTC UP out of sample n 616, PF 1.34 vs random 1.00, t 2.87; in sample PF 1.81 | Live PF below 1 after 30 closed trades, or a weekly decay warning (manual only, `DECAY_WATCH_MANUAL_ONLY`) |
+| DS4 delivery | Scanned 5 min after each 4h close (00:05, 04:05 ... 20:05 UTC, `DS4_SCHEDULE`), armed without clearing the daily set, fired quietly by the next poll, sent in the 7am / 3:30pm / 7pm message as "Short COIN (4h setup)" | Same pipeline as Distribution Short (send once, basket cap, tracker, /open); a 4h signal waits at most about 12h for a message slot (`MAX_AGE_H` 30) | n/a |
+| BTC DOWN | No signals are forced in a downtrend. Every tested variant lost out of sample when BTC was DOWN: DS 0.64, DBF 0.72, DS4 0.86, AL4 0.69, AL 1.02 (PF) | Silence in a bear market is the honest answer, not a weaker rule | A new pre-registered study passes in BTC DOWN |
+| DS4 in BTC MIXED | Off | Lost out of sample in MIXED (n 1,053, PF 0.88) | Same as above |
+
 ## 29 Oct 2026
 
 | Area | Decision | Why | Revisit when |

@@ -57,6 +57,9 @@ SETUP_MANAGEMENT = {
     # like a breakdown; the bounce fade has its own exact plan per signal (stop
     # above the 7-day high, target the 20 EMA), carried on each signal as _plan.
     "Distribution Short":    _TRAIL,
+    # research/always_on: same rules on 4h candles, trail 3.5 x 4h ATR, 2R, 10 days.
+    "Distribution Short 4h": {**_TRAIL, "name": "trail 3.5×ATR(4h) / TP 2R / 10 days",
+                              "max_hold": 10},
     "Downtrend Bounce Fade": {"name": "stop 0.25 ATR over 7-day high / target 20 EMA / 10b",
                               "stop_mult": None, "target_r": None, "trailing": False,
                               "max_hold": 10,
@@ -70,7 +73,7 @@ SETUP_MANAGEMENT = {
 SHORT_SETUPS = {
     "Breakdown Short (55d low)", "Relative Weakness Short",
     "MR Short (overbought in downtrend)", "Williams %R Overbought Short",
-    "Distribution Short", "Downtrend Bounce Fade",
+    "Distribution Short", "Downtrend Bounce Fade", "Distribution Short 4h",
 }
 DEFAULT_MANAGEMENT = _TIGHT
 
