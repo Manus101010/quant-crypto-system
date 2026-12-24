@@ -231,8 +231,11 @@ class Sentinel:
         if agent.regimes and idea.regime and idea.regime not in agent.regimes:
             return [f"formed with BTC {idea.regime}; {agent.name} only trades in "
                     f"{'/'.join(sorted(agent.regimes))}"]
-        if agent.needs_long_gate and not (market and market.long_gate):
+        if agent.needs_long_gate and not (market and market.grid_long_gate):
             return ["long gate shut"]
+        if (agent.needs_long_gate and idea.side == "long" and market and not market.long_gate
+                and (idea.leverage or 0) > 3):
+            return ["bounce long grid above 3x"]
         return []
 
     def stale(self, idea: Idea, agent, market: Market) -> list[str]:

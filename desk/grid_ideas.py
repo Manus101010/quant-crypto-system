@@ -87,6 +87,27 @@ def _longs_ok() -> bool:
         return False                              # fail closed: no long grids
 
 
+def _btc4_up() -> bool:
+    """BTC's 4h SAR under price on the last closed 4h bar (short term uptrend). Fails closed."""
+    try:
+        from utils.exchange import get_ohlcv
+        from desk.movers import sar4_up
+        return bool(sar4_up(get_ohlcv("BTC-USD", "4h", 60, exchange="mexc")))
+    except Exception:                             # noqa: BLE001
+        return False
+
+
+def _grid_longs_ok() -> tuple[bool, bool]:
+    """(long grids allowed, full gate open). Long GRIDS (short lived, hours) also run in a
+    BTC bounce: BTC's 4h trending up even while BTC is below its 50 day. Those are capped
+    at 3x. Plain long trades still need the full long gate."""
+    full = _longs_ok()
+    return (full or _btc4_up()), full
+
+
+BOUNCE_LEVERAGES = (3,)
+
+
 def _investment() -> float:
     try:
         from config import POSITION_MARGIN_USD
@@ -157,7 +178,7 @@ def tick_for(px: float) -> float:
     return 10.0 ** (math.floor(math.log10(px)) - 4)
 
 
-def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
+def size(row: dict, mode: str, investment: float, mmr: float, leverages=LEVERAGES) -> dict | None:
     """Keeps the structural stop (just beyond the run's high, or the SAR/midline) where
     possible and takes the HIGHEST leverage in 5x..3x that passes guard.check_grid at
     that range; only if no leverage passes is the stop side tightened (SCALES) and
@@ -197,7 +218,7 @@ def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
         if not (0 < tp and 0 < lo < px < hi):
             continue
         grids = int(min(50, max(6, round((hi - lo) / max(px * 0.005, 0.4 * a)))))
-        for lev in LEVERAGES:
+        for lev in leverages:
             v = pf.check_grid(mode, lo, hi, grids, lev, investment, stop, px, mmr=mmr, tick=tick)
             if v.ok:
                 m = v.metrics
@@ -218,7 +239,7 @@ def _why(r: dict) -> str:
     if r["state"] == "STILL DUMPING":
         return f"{pct}, still dumping: {r.get('why') or 'SAR above price, below the midline'}"
     if r["state"] == "STILL RUNNING":
-        return f"{pct}, still running: {r.get('why') or 'SAR under price'}; long gate open"
+        return f"{pct}, still running: {r.get('why') or 'SAR under price'}"
     return r.get("why") or ""
 
 
@@ -257,10 +278,10 @@ def classify(b: dict, *, longs_ok: bool) -> tuple[list, list, list]:
 SIZE_FAIL = "no range fits your 25% rule at 3x"
 
 
-def plan_idea(r: dict, mode: str, investment: float, mmr: float) -> dict | None:
+def plan_idea(r: dict, mode: str, investment: float, mmr: float, leverages=LEVERAGES) -> dict | None:
     """The sized idea for one candidate row, or None if no range fits (or sizing fails)."""
     try:
-        plan = size(r, mode, investment, mmr)
+        plan = size(r, mode, investment, mmr, leverages)
     except Exception as exc:                    # noqa: BLE001
         log.warning("grid ideas: sizing %s failed (%s)", r.get("base"), exc)
         plan = None
