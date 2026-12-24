@@ -185,18 +185,83 @@ def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None 
     return gainers, losers
 
 
+POOL_MULT = 3      # live: candidates = top POOL_MULT x n by 24h range, plus MEXC's own top n
+
+
+def live_pool(n: int, tickers: dict | None = None, universe: set | None = None,
+              min_qv: float = MIN_QV_USD) -> list[tuple[str, float]]:
+    """[(base, qv)] candidates for a rolling 24h ranking. MEXC's ticker % resets at its
+    day open (16:00 UTC = 3am Sydney), so right after that every coin looks flat (24 Dec
+    2026: BTC showed +0.7% while it was +6.2% on the day). The 24h high/low ARE rolling,
+    so the pool is the widest 24h ranges plus MEXC's own top movers; the true rolling 24h
+    % is then measured from each coin's 1h candles in board()."""
+    if tickers is None:
+        from utils.exchange import _client
+        ex = _client("mexc", swap=True)
+        tickers = ex.fetch_tickers(params={"type": "swap"}) if ex else {}
+    rows = []
+    for sym, t in tickers.items():
+        if not sym.endswith(":USDT"):
+            continue
+        base = sym.split("/")[0]
+        qv, last, hi, lo, pct = (t.get("quoteVolume"), t.get("last"), t.get("high"), t.get("low"),
+                                 t.get("percentage"))
+        if qv is None and t.get("baseVolume") and last:
+            qv = t["baseVolume"] * last
+        if (qv or 0) < min_qv or base.endswith("STOCK") or not last:
+            continue
+        if universe is not None and base not in universe:
+            continue
+        rng = (hi - lo) / last if hi and lo else 0.0
+        rows.append((base, float(qv or 0), float(rng), float(pct or 0)))
+    pool = {r[0]: r[1] for r in sorted(rows, key=lambda r: -r[2])[:POOL_MULT * n]}
+    for r in sorted(rows, key=lambda r: -r[3])[:n] + sorted(rows, key=lambda r: r[3])[:n]:
+        pool.setdefault(r[0], r[1])
+    return list(pool.items())
+
+
+def pct_24h(df) -> float | None:
+    """Rolling 24h % change from 1h candles (last close vs the close 24 bars earlier)."""
+    try:
+        c = df["close"].astype(float)
+        if len(c) < 26:
+            return None
+        return float((c.iloc[-1] / c.iloc[-25] - 1) * 100)
+    except Exception:                     # noqa: BLE001
+        return None
+
+
 def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None = None,
           store: bool = True, universe: set | None = None, store_prefix: str = "movers") -> dict:
     """Classify the top n gainers and losers. candles: {base: 1h DataFrame} for tests."""
-    g, lo = top_movers(n, tickers=tickers, universe=universe)
+    pre = {}
+    if candles is None:
+        # Live: rank by the TRUE rolling 24h change (see live_pool), not MEXC's day %.
+        from utils.exchange import get_ohlcv
+        scored = []
+        for base, qv in live_pool(n, tickers=tickers, universe=universe):
+            try:
+                df = get_ohlcv(f"{base}-USD", "1h", 120, exchange="mexc")
+            except Exception as exc:      # noqa: BLE001
+                log.debug("movers 1h %s: %s", base, exc)
+                continue
+            pct = pct_24h(df)
+            if pct is None:
+                continue
+            pre[base] = df
+            scored.append((base, pct, qv))
+        scored.sort(key=lambda r: r[1])
+        g = [r for r in scored[::-1] if r[1] > 0][:n]
+        lo = [r for r in scored if r[1] < 0][:n]
+    else:
+        g, lo = top_movers(n, tickers=tickers, universe=universe)
     out = {"t": _dt.datetime.utcnow().isoformat(timespec="minutes"), "rows": []}
     for side, rows in (("gainer", g), ("loser", lo)):
         for base, pct, qv in rows:
             if candles is not None:
                 df = candles.get(base)
             else:
-                from utils.exchange import get_ohlcv
-                df = get_ohlcv(f"{base}-USD", "1h", 120, exchange="mexc")
+                df = pre.get(base)
             f = features_1h(df)
             if f is None:
                 out["rows"].append({"base": base, "side": side, "pct": pct, "qv": qv,
