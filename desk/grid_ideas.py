@@ -37,6 +37,7 @@ log = get_logger(__name__)
 
 MAX_IDEAS = 3
 MAX_WATCH = 2
+BOARD_N = 15                           # top 15 gainers and losers: on quiet days the top 5 are all chop
 MAX_HOLD_H = 3
 DEDUPE_H = 24
 LEVERAGES = (5, 4, 3)                  # his rule: at least 3x; capped at 5x here
@@ -382,7 +383,7 @@ def load_board(now: dt.datetime | None = None) -> tuple[dict, str]:
     hit = _board_cache.get("b")
     if hit and (now - hit[0]).total_seconds() < BOARD_TTL_S:
         return hit[1], note
-    board = movers.board(universe=uni, store_prefix="movers_grid")
+    board = movers.board(BOARD_N, universe=uni, store_prefix="movers_grid")
     _board_cache["b"] = (now, board)
     return board, note
 
