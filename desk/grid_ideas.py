@@ -98,14 +98,6 @@ def _btc4_up() -> bool:
         return False
 
 
-def _grid_longs_ok() -> tuple[bool, bool]:
-    """(long grids allowed, full gate open). Long GRIDS (short lived, hours) also run in a
-    BTC bounce: BTC's 4h trending up even while BTC is below its 50 day. Those are capped
-    at 3x. Plain long trades still need the full long gate."""
-    full = _longs_ok()
-    return (full or _btc4_up()), full
-
-
 BOUNCE_LEVERAGES = (3,)
 
 
