@@ -165,6 +165,12 @@ def run_ds4_scan(now: dt.datetime | None = None, *, fetch=None, arm: bool = True
             why = "moved"
         elif funding.get(sym) is not None and _crowded("short", funding[sym]):
             why = "crowded"
+        else:
+            # Sentinel's arm stage (agents/team.py), as Vesper's checker. Fails open.
+            from agents.team import vet_ds4
+            blocked = vet_ds4(sym, price, stop, regime, now)
+            if blocked:
+                why = "sentinel: " + "; ".join(blocked)
         if why:
             skipped[sym] = why
             continue

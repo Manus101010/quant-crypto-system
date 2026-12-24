@@ -223,12 +223,13 @@ def _why(r: dict) -> str:
 
 
 # ── selection ─────────────────────────────────────────────────────────────────
-def select(b: dict, *, longs_ok: bool, recent: dict | None = None,
-           investment: float | None = None, mmr: float | None = None) -> dict:
-    """{ideas, watch, skips} from a movers board. Pure apart from the guard maths."""
-    recent = recent or {}
-    investment = investment if investment is not None else _investment()
-    mmr = mmr if mmr is not None else _mmr()
+# Which specialist owns each grid state (agents/: Tipover, Undertow, Tailwind).
+AGENT_BY_STATE = {"ROLLING OVER": "Tipover", "STILL DUMPING": "Undertow", "STILL RUNNING": "Tailwind"}
+
+
+def classify(b: dict, *, longs_ok: bool) -> tuple[list, list, list]:
+    """(candidates [(row, mode)], watch rows, skips [(coin, why)]) from a movers board,
+    in board order. Pure: no sizing, no dedupe."""
     cands, watch, skips = [], [], []
     for r in b.get("rows", []):
         st = r.get("state")
@@ -250,6 +251,32 @@ def select(b: dict, *, longs_ok: bool, recent: dict | None = None,
             skips.append((r["base"], "fading a rising 4h"))
         elif st == "TURNING UP":
             skips.append((r["base"], "bounce long"))
+    return cands, watch, skips
+
+
+SIZE_FAIL = "no range fits your 25% rule at 3x"
+
+
+def plan_idea(r: dict, mode: str, investment: float, mmr: float) -> dict | None:
+    """The sized idea for one candidate row, or None if no range fits (or sizing fails)."""
+    try:
+        plan = size(r, mode, investment, mmr)
+    except Exception as exc:                    # noqa: BLE001
+        log.warning("grid ideas: sizing %s failed (%s)", r.get("base"), exc)
+        plan = None
+    if not plan:
+        return None
+    return {"coin": r["base"], "state": r["state"], "score": r.get("score") or 0,
+            "pct": r.get("pct"), "why": _why(r), **plan}
+
+
+def select(b: dict, *, longs_ok: bool, recent: dict | None = None,
+           investment: float | None = None, mmr: float | None = None) -> dict:
+    """{ideas, watch, skips} from a movers board. Pure apart from the guard maths."""
+    recent = recent or {}
+    investment = investment if investment is not None else _investment()
+    mmr = mmr if mmr is not None else _mmr()
+    cands, watch, skips = classify(b, longs_ok=longs_ok)
     cands.sort(key=lambda x: -(x[0].get("score") or 0))
     ideas = []
     for r, mode in cands:
@@ -257,16 +284,11 @@ def select(b: dict, *, longs_ok: bool, recent: dict | None = None,
             break
         if recent.get(r["base"]) == r["state"]:
             continue                            # same coin, same state, already sent in 24h
-        try:
-            plan = size(r, mode, investment, mmr)
-        except Exception as exc:                # noqa: BLE001
-            log.warning("grid ideas: sizing %s failed (%s)", r.get("base"), exc)
-            plan = None
-        if not plan:
-            skips.append((r["base"], "no range fits your 25% rule at 3x"))
+        idea = plan_idea(r, mode, investment, mmr)
+        if not idea:
+            skips.append((r["base"], SIZE_FAIL))
             continue
-        ideas.append({"coin": r["base"], "state": r["state"], "score": r.get("score") or 0,
-                      "pct": r.get("pct"), "why": _why(r), **plan})
+        ideas.append(idea)
     watch.sort(key=lambda r: -(r.get("pct") or 0))
     return {"ideas": ideas, "watch": watch[:MAX_WATCH], "skips": skips}
 
@@ -275,8 +297,9 @@ def select(b: dict, *, longs_ok: bool, recent: dict | None = None,
 def idea_text(i: int, d: dict) -> str:
     side = "Short" if d["mode"] == "short" else "Long"
     icon = "🔻" if d["mode"] == "short" else "🚀"
+    who = f"{d['agent']} · " if d.get("agent") else ""
     lines = [
-        f"{i}. {icon} <b>{d['coin']}: {side} grid</b> (score {d['score']})",
+        f"{i}. {icon} <b>{who}{d['coin']}: {side} grid</b> (score {d['score']})",
         f"Range <b>{_p(d['lo'])}</b> to <b>{_p(d['hi'])}</b> · <b>{d['grids']} grids</b>",
         f"Leverage <b>{d['leverage']}x</b> · Investment <b>${d['investment']:,.0f}</b>",
         f"Stop loss <b>{_p(d['stop'])}</b> (required: set it in TP/SL)",
@@ -286,6 +309,7 @@ def idea_text(i: int, d: dict) -> str:
     if d.get("worst_loss") is not None:
         liq = f", liquidation about {_p(d['liq'])}, beyond the stop" if d.get("liq") and math.isfinite(d["liq"]) else ""
         lines.append(f"Worst case at the stop about ${d['worst_loss']:.2f}{liq}")
+    lines += [n for n in d.get("_notes", ()) if n]
     return "\n".join(lines)
 
 
@@ -317,39 +341,52 @@ def section(board: dict | None = None, *, now: dt.datetime | None = None) -> tup
     try:
         note = ""
         if board is None:
-            from desk import movers
-            uni = bybit_universe()
-            if uni is None:
-                note = "⚠️ Bybit coin list missing: check each coin is on Bybit before entering."
-            hit = _board_cache.get("b")
-            if hit and (now - hit[0]).total_seconds() < BOARD_TTL_S:
-                board = hit[1]
-            else:
-                board = movers.board(universe=uni, store_prefix="movers_grid")
-                _board_cache["b"] = (now, board)
+            board, note = load_board(now)
         sel = select(board, longs_ok=_longs_ok(), recent=_recent(load_index(), now))
-        if not sel["ideas"]:
-            return "", []
-        seen = _load_watch() or {}
-        fresh = []
-        for r in sel["watch"]:
-            try:
-                if now - dt.datetime.fromisoformat(seen[r["base"]]) < dt.timedelta(hours=DEDUPE_H):
-                    continue
-            except (KeyError, ValueError, TypeError):
-                pass
-            fresh.append(r)
-        sel["watch"] = fresh
-        stamp = now.isoformat(timespec="minutes")
-        for d in sel["ideas"]:
-            d["t"] = stamp
-            d["id"] = f"{now:%Y%m%dT%H%M}:{d['coin']}"
-        # the watch coins ride on the first idea so record() can dedupe them once sent
-        sel["ideas"][0]["_watch"] = [r["base"] for r in fresh]
-        return render(sel, note), sel["ideas"]
+        return finalize(sel, now, note)
     except Exception as exc:                      # noqa: BLE001
         log.error("grid ideas: section failed, sending without it (%s)", exc)
         return "", []
+
+
+def load_board(now: dt.datetime | None = None) -> tuple[dict, str]:
+    """(movers board, note) for the Bybit universe, reusing a board under BOARD_TTL_S old.
+    Raises on a board failure (callers isolate it)."""
+    now = now or _now()
+    note = ""
+    from desk import movers
+    uni = bybit_universe()
+    if uni is None:
+        note = "⚠️ Bybit coin list missing: check each coin is on Bybit before entering."
+    hit = _board_cache.get("b")
+    if hit and (now - hit[0]).total_seconds() < BOARD_TTL_S:
+        return hit[1], note
+    board = movers.board(universe=uni, store_prefix="movers_grid")
+    _board_cache["b"] = (now, board)
+    return board, note
+
+
+def finalize(sel: dict, now: dt.datetime, note: str = "") -> tuple[str, list]:
+    """Watch line dedupe, ids and stamps, then the text. ("", []) with no idea."""
+    if not sel["ideas"]:
+        return "", []
+    seen = _load_watch() or {}
+    fresh = []
+    for r in sel["watch"]:
+        try:
+            if now - dt.datetime.fromisoformat(seen[r["base"]]) < dt.timedelta(hours=DEDUPE_H):
+                continue
+        except (KeyError, ValueError, TypeError):
+            pass
+        fresh.append(r)
+    sel["watch"] = fresh
+    stamp = now.isoformat(timespec="minutes")
+    for d in sel["ideas"]:
+        d["t"] = stamp
+        d["id"] = f"{now:%Y%m%dT%H%M}:{d['coin']}"
+    # the watch coins ride on the first idea so record() can dedupe them once sent
+    sel["ideas"][0]["_watch"] = [r["base"] for r in fresh]
+    return render(sel, note), sel["ideas"]
 
 
 def record(ideas: list[dict], status: str = "ok") -> None:
@@ -361,13 +398,14 @@ def record(ideas: list[dict], status: str = "ok") -> None:
         db = _db()
         watch = [c for d in ideas for c in d.get("_watch", [])]
         for d in ideas:
-            blob = {k: v for k, v in d.items() if k != "_watch"}
+            blob = {k: v for k, v in d.items() if not k.startswith("_")}
             db.set_state(f"grid_idea:{d['id']}", json.dumps(blob, default=float))
         idx = load_index()
         if idx is None:
             log.error("grid ideas: index unreadable, sent ideas saved as blobs only (not indexed)")
         else:
-            idx += [{"id": d["id"], "t": d["t"], "coin": d["coin"], "state": d["state"]} for d in ideas]
+            idx += [{"id": d["id"], "t": d["t"], "coin": d["coin"], "state": d["state"],
+                     "agent": d.get("agent") or AGENT_BY_STATE.get(d["state"])} for d in ideas]
             _save_index(idx)
         if watch:
             w = _load_watch()

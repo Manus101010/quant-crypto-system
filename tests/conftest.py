@@ -20,3 +20,16 @@ def _offline_grid_ideas(monkeypatch):
         monkeypatch.setattr(autoscan, "_grid_section", lambda: ("", []))
     except Exception:                                # noqa: BLE001
         pass
+
+
+@pytest.fixture(autouse=True)
+def _offline_team(monkeypatch):
+    """Scheduler tests run the pre-team message path offline (they patch trade_digest.prepare
+    and grid_ideas.section). tests/test_agents_team.py patches the team path back in."""
+    try:
+        from triggers import autoscan
+        if not hasattr(autoscan, "_real_sections"):
+            autoscan._real_sections = autoscan._sections
+        monkeypatch.setattr(autoscan, "_sections", autoscan._legacy_sections)
+    except Exception:                                # noqa: BLE001
+        pass
