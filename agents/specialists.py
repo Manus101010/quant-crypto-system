@@ -178,7 +178,7 @@ class GridAgent(SpecialistAgent):
         return [(r, m) for r, m in cands if r.get("state") == self.state]
 
     def _longs_ok(self, market: Market) -> bool:
-        return market.long_gate if self.needs_long_gate else False
+        return market.grid_long_gate if self.needs_long_gate else False
 
     def hunt(self, market: Market) -> list[Idea]:
         from desk import grid_ideas
@@ -186,7 +186,9 @@ class GridAgent(SpecialistAgent):
         inv, mmr = grid_ideas._investment(), grid_ideas._mmr()
         ideas = []
         for i, (r, mode) in enumerate(self.candidates(board, market)):
-            d = grid_ideas.plan_idea(r, mode, inv, mmr)
+            levs = (grid_ideas.BOUNCE_LEVERAGES if (mode == "long" and not market.long_gate)
+                    else grid_ideas.LEVERAGES)
+            d = grid_ideas.plan_idea(r, mode, inv, mmr, levs)
             if not d:
                 market.grid_skips.append((r["base"], grid_ideas.SIZE_FAIL))
                 continue
@@ -242,14 +244,15 @@ class Tipover(GridAgent):
 
 class Tailwind(GridAgent):
     name = "Tailwind"
-    job = "Long grid on a top gainer that is STILL RUNNING, only while the long gate is open."
+    job = ("Long grid on a top gainer that is STILL RUNNING, while the long gate is open or "
+           "BTC's 4h is trending up (a bounce: then 3x max).")
     state, mover_side, side = "STILL RUNNING", "gainer", "long"
     needs_long_gate = True
     research = "desk/movers.py, research/movers/run.py, utils/breadth.long_gate"
     stats = "STILL RUNNING long, 5% trail: break even 2023 to 2026, worked only in the 2021 bull"
 
     def hunt(self, market: Market) -> list[Idea]:
-        if not market.long_gate:
+        if not market.grid_long_gate:
             return []                             # the shut gate is a skip line, from Herald
         return super().hunt(market)
 

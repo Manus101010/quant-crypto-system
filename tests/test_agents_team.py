@@ -543,3 +543,28 @@ def test_run_due_7am_brief_through_the_real_team(live_db, monkeypatch):
     briefs = [m for m in sent if "New trades" in m]
     assert len(briefs) == 1 and "Dusk · Short ZEC" in briefs[0] and "Undertow · XYZ" in briefs[0]
     assert tdb.get_state(f"plan:{tid}")
+
+
+def test_tailwind_bounce_long_grids_capped_at_3x(monkeypatch):
+    """24 Dec 2026: long grids run in a BTC 4h bounce (full gate shut), max 3x."""
+    from desk import grid_ideas
+    monkeypatch.setattr(grid_ideas, "_btc4_up", lambda: False)
+    assert Tailwind().hunt(market(board=gboard(), longs_ok=False)) == []      # no bounce: none
+    monkeypatch.setattr(grid_ideas, "_btc4_up", lambda: True)
+    m = market(board=gboard(), longs_ok=False)
+    ideas = Tailwind().hunt(m)
+    assert [(i.coin, i.side) for i in ideas] == [("RUN", "long")]
+    assert all(i.leverage == 3 for i in ideas)
+    rv = S.Sentinel().review(ideas, m)
+    assert [i.coin for i in rv.approved] == ["RUN"]
+
+
+def test_sentinel_blocks_bounce_long_grid_above_3x(monkeypatch):
+    from desk import grid_ideas
+    monkeypatch.setattr(grid_ideas, "_btc4_up", lambda: True)
+    m = market(board=gboard(), longs_ok=False)
+    ideas = Tailwind().hunt(m)
+    for i in ideas:
+        i.leverage = 5
+    rv = S.Sentinel().review(ideas, m)
+    assert not rv.approved and any("above 3x" in " ".join(r) for _, r in rv.blocked)

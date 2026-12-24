@@ -256,6 +256,18 @@ class Market:
         return self._longs_ok
 
     @property
+    def grid_long_gate(self) -> bool:
+        """Long GRIDS allowed: the full long gate, or BTC's 4h trending up (a bounce).
+        Fails closed. In a bounce (full gate shut) long grids are capped at 3x."""
+        if getattr(self, "_grid_longs", None) is None:
+            if self.long_gate:
+                self._grid_longs = True
+            else:
+                from desk import grid_ideas
+                self._grid_longs = bool(grid_ideas._btc4_up())
+        return self._grid_longs
+
+    @property
     def btc_trend(self) -> str:
         """BTC daily trend now (UP / MIXED / DOWN, "NA" if unknown). Informational."""
         if self._btc is None:

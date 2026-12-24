@@ -88,7 +88,7 @@ def grid_section(review, market: Market) -> tuple[str, list]:
         return "", []
     try:
         board = market.board()
-        _, watch, skips = grid_ideas.classify(board, longs_ok=market.long_gate)
+        _, watch, skips = grid_ideas.classify(board, longs_ok=market.grid_long_gate)
     except Exception as exc:                  # noqa: BLE001
         log.warning("herald: watch and skip lines unavailable (%s)", exc)
         watch, skips = [], []

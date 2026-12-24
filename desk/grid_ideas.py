@@ -37,6 +37,7 @@ log = get_logger(__name__)
 
 MAX_IDEAS = 3
 MAX_WATCH = 2
+BOARD_N = 15                           # top 15 gainers and losers: on quiet days the top 5 are all chop
 MAX_HOLD_H = 3
 DEDUPE_H = 24
 LEVERAGES = (5, 4, 3)                  # his rule: at least 3x; capped at 5x here
@@ -85,6 +86,19 @@ def _longs_ok() -> bool:
         return bool(long_gate()[0])
     except Exception:                             # noqa: BLE001
         return False                              # fail closed: no long grids
+
+
+def _btc4_up() -> bool:
+    """BTC's 4h SAR under price on the last closed 4h bar (short term uptrend). Fails closed."""
+    try:
+        from utils.exchange import get_ohlcv
+        from desk.movers import sar4_up
+        return bool(sar4_up(get_ohlcv("BTC-USD", "4h", 60, exchange="mexc")))
+    except Exception:                             # noqa: BLE001
+        return False
+
+
+BOUNCE_LEVERAGES = (3,)
 
 
 def _investment() -> float:
@@ -157,7 +171,7 @@ def tick_for(px: float) -> float:
     return 10.0 ** (math.floor(math.log10(px)) - 4)
 
 
-def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
+def size(row: dict, mode: str, investment: float, mmr: float, leverages=LEVERAGES) -> dict | None:
     """Keeps the structural stop (just beyond the run's high, or the SAR/midline) where
     possible and takes the HIGHEST leverage in 5x..3x that passes guard.check_grid at
     that range; only if no leverage passes is the stop side tightened (SCALES) and
@@ -197,7 +211,7 @@ def size(row: dict, mode: str, investment: float, mmr: float) -> dict | None:
         if not (0 < tp and 0 < lo < px < hi):
             continue
         grids = int(min(50, max(6, round((hi - lo) / max(px * 0.005, 0.4 * a)))))
-        for lev in LEVERAGES:
+        for lev in leverages:
             v = pf.check_grid(mode, lo, hi, grids, lev, investment, stop, px, mmr=mmr, tick=tick)
             if v.ok:
                 m = v.metrics
@@ -218,7 +232,7 @@ def _why(r: dict) -> str:
     if r["state"] == "STILL DUMPING":
         return f"{pct}, still dumping: {r.get('why') or 'SAR above price, below the midline'}"
     if r["state"] == "STILL RUNNING":
-        return f"{pct}, still running: {r.get('why') or 'SAR under price'}; long gate open"
+        return f"{pct}, still running: {r.get('why') or 'SAR under price'}"
     return r.get("why") or ""
 
 
@@ -257,10 +271,10 @@ def classify(b: dict, *, longs_ok: bool) -> tuple[list, list, list]:
 SIZE_FAIL = "no range fits your 25% rule at 3x"
 
 
-def plan_idea(r: dict, mode: str, investment: float, mmr: float) -> dict | None:
+def plan_idea(r: dict, mode: str, investment: float, mmr: float, leverages=LEVERAGES) -> dict | None:
     """The sized idea for one candidate row, or None if no range fits (or sizing fails)."""
     try:
-        plan = size(r, mode, investment, mmr)
+        plan = size(r, mode, investment, mmr, leverages)
     except Exception as exc:                    # noqa: BLE001
         log.warning("grid ideas: sizing %s failed (%s)", r.get("base"), exc)
         plan = None
@@ -361,7 +375,7 @@ def load_board(now: dt.datetime | None = None) -> tuple[dict, str]:
     hit = _board_cache.get("b")
     if hit and (now - hit[0]).total_seconds() < BOARD_TTL_S:
         return hit[1], note
-    board = movers.board(universe=uni, store_prefix="movers_grid")
+    board = movers.board(BOARD_N, universe=uni, store_prefix="movers_grid")
     _board_cache["b"] = (now, board)
     return board, note
 
