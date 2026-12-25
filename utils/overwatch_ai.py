@@ -77,8 +77,15 @@ def unknown_numbers(text: str, source: str) -> list[float]:
     """Numbers in the message that match nothing in the data (allowing for rounding)."""
     known = _nums(source)
     ok = {1, 2, 3, 4, 5, 15, 30, 60}               # timeframes and small counts
-    return [n for n in _nums(text) if n not in ok
-            and not any(abs(n - k) <= max(0.006 * abs(k), 0.51 if k >= 10 else 0.051 if k >= 1 else 0.0051 if k >= 0.1 else 0) for k in known)]
+    bad = []
+    for raw in re.findall(r"\d[\d,]*\.?\d*", text):
+        raw = raw.replace(",", "").rstrip(".")
+        n, places = float(raw), len(raw.partition(".")[2])
+        half = 0.5 * 10 ** -places + 1e-9           # honest rounding to the places he wrote
+        if n not in ok and not any(abs(n - k) <= max(0.006 * abs(k), half if k >= 0.1 and (places or k >= 10) else 0)
+                                   for k in known):
+            bad.append(n)
+    return bad
 
 
 def _client():

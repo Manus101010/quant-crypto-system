@@ -152,3 +152,9 @@ def test_empty_credit_is_mentioned_once_a_day(monkeypatch):
     c.t["bybit_alerts"].append(_read(2))
     be.send_alerts(lambda m: out.append(m) or True, c, NOW)
     assert "credit may have run out" in out[0] and "credit" not in out[1]
+
+
+def test_honest_rounding_passes_and_made_up_numbers_do_not():
+    src = '{"oi1h":-0.9162,"price":0.06277,"level":0.05999,"pnl":-1.723,"rsi":84.19,"minutesOpen":51}'
+    assert ow.unknown_numbers("Down 1.72. Open interest fell 0.9% in 51 minutes, RSI 84, price 0.0628.", src) == []
+    assert ow.unknown_numbers("Target 0.0550, up 7.5%, RSI 91.", src) == [0.055, 7.5, 91.0]
