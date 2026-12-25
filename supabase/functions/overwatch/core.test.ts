@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyse, type Bar, closed, clusters, type Input, type Market, say, step, structure } from "./core.ts";
+import { analyse, type Bar, board, closed, clusters, type Input, type Market, say, step, structure } from "./core.ts";
 const NOW = 1_800_000_000;
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
 // path(i) gives the close of 5m bar i (0..N-1); higher timeframes are built from it.
@@ -55,4 +55,14 @@ test("clusters: longs below, shorts above, swept levels removed", () => {
 });
 test("the message is plain, complete and has no dashes", () => {
   for (const s of ["long", "short"] as const) { const a = analyse(input(make(rise), s, { taker: { buy: 5, sell: 3, mins: 4 } })), t = say("WATCH", a.facts, "test"); assert.ok(!/NaN|undefined|null|Infinity|[–—]| - /.test(t), t); assert.match(t, /change my mind|Turn confirmed/); }
+});
+test("a late entry into an overheated coin is marked down, but isn't called a turn", () => {
+  const m = make((i) => 0.04 * (1 + (i > N - 60 ? 0.012 * (i - N + 60) : 0))); m.m15.at(-1)!.v = 9000;
+  const t = { ...input(m, "long").trade, entry: m.m5.at(-1)!.c * 1.01, pnl: -18, opened: NOW - 1200 }, a = analyse(input(m, "long", { trade: t, peakPnl: 0 }));
+  assert.ok(a.facts.stretch.late && a.votes.stretched >= 3, JSON.stringify([a.votes, a.facts.stretch])); assert.notEqual(a.raw, "ROLLING OVER");
+  assert.match(say("WATCH", a.facts, "x"), /Late entry/);
+});
+test("a bot known only by its coin still gets a full message", () => {
+  const m = make(rise), t = { ...input(m, "long").trade, entry: null, liq: 0, notional: 0 }, a = analyse(input(m, "long", { trade: t }));
+  assert.ok(!/NaN|undefined|null|Infinity/.test(say("HEALTHY", a.facts, ""))); assert.ok(!/NaN|undefined/.test(board(a.votes)));
 });

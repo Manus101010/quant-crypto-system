@@ -1,7 +1,7 @@
 // Runs every minute from pg_cron. Saves a read only snapshot and queues new alerts
 // in bybit_alerts, which the scanner's monitor sends to its Telegram chat.
-// Secrets: BYBIT_API_KEY, BYBIT_API_SECRET, and optionally TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
-import { evaluate, snapshot } from "./core.ts";
+// Secrets: BYBIT_API_KEY, BYBIT_API_SECRET.
+import { type Alert, evaluate, snapshot } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 
 async function db(path: string, method = "GET", body?: unknown) {
@@ -23,13 +23,21 @@ async function allowed(given: string): Promise<boolean> {
   });
   return r.ok && (await r.json()) === true;
 }
-async function telegram(text: string): Promise<boolean> {
-  if (!env("TELEGRAM_BOT_TOKEN") || !env("TELEGRAM_CHAT_ID")) return false;
-  const r = await fetch(`https://api.telegram.org/bot${env("TELEGRAM_BOT_TOKEN")}/sendMessage`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: env("TELEGRAM_CHAT_ID"), text }),
-  });
-  return r.ok;
+// Safety net: if the scanner hasn't sent a message within 5 minutes, send it from here.
+// Only works once the Telegram details are saved in the vault (telegram_backup_get returns null until then).
+async function backup(now: Date) {
+  try {
+    const old = await db(`bybit_alerts?delivered_at=is.null&created_at=lt.${new Date(now.getTime() - 300000).toISOString()}&created_at=gt.${new Date(now.getTime() - 3600000).toISOString()}&order=id&limit=10`);
+    if (!old.length) return;
+    const k = env("SUPABASE_SERVICE_ROLE_KEY");
+    const r = await fetch(`${env("SUPABASE_URL")}/rest/v1/rpc/telegram_backup_get`, { method: "POST", headers: { apikey: k, Authorization: `Bearer ${k}`, "Content-Type": "application/json" }, body: "{}" });
+    const t = r.ok ? await r.json() : null;
+    if (!t?.token || !t?.chat) return;
+    const newest = new Map<string, any>(old.map((a: any) => [a.key, a]));
+    const sent = await fetch(`https://api.telegram.org/bot${t.token}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: t.chat, text: "(Backup sender: the scanner is not responding)\n\n" + [...newest.values()].map((a) => a.text).join("\n\n").slice(0, 3500) }) });
+    if (sent.ok) await db(`bybit_alerts?id=in.(${old.map((a: any) => a.id).join(",")})`, "PATCH", { delivered_at: now.toISOString() });
+  } catch (_) { /* never let the safety net break the watcher */ }
 }
 
 Deno.serve(async (req) => {
@@ -38,10 +46,12 @@ Deno.serve(async (req) => {
   try {
     const [state] = await db("bybit_state?id=eq.1&select=active_alerts,error_since");
     const prev = new Set<string>(state?.active_alerts ?? []);
-    let snap = null, error: string | null = null, errorSince: string | null = null, alerts: { key: string; text: string }[];
+    let snap = null, error: string | null = null, errorSince: string | null = null, alerts: Alert[];
     try {
       snap = await snapshot(await db("bybit_watch?active=eq.true"), env("BYBIT_API_KEY"), env("BYBIT_API_SECRET"));
-      alerts = evaluate(snap.bots, now);
+      const answered = snap.fresh ? await db(`overwatch_manual?open_id=eq.${encodeURIComponent(snap.fresh.id)}`) : [];
+      snap.manual = answered[0] ?? null;
+      alerts = evaluate(snap.bots, now, answered.length ? { ...snap, fresh: null } : snap);
     } catch (e) {
       error = (e as Error).message;
       errorSince = state?.error_since ?? now.toISOString();
@@ -52,9 +62,10 @@ Deno.serve(async (req) => {
     const active = error ? new Set(prev) : new Set<string>();
     for (const a of alerts) {
       // New alert: queue it for the scanner chat (or mark it delivered if sent from here).
-      if (!prev.has(a.key)) await db("bybit_alerts", "POST", { key: a.key, text: a.text, delivered_at: (await telegram(a.text)) ? now.toISOString() : null });
+      if (!prev.has(a.key)) await db("bybit_alerts", "POST", { key: a.key, text: a.text, kind: a.kind ?? null, facts: a.facts ?? null });
       active.add(a.key);
     }
+    await backup(now);
     for (const b of snap?.bots ?? []) if (b.closed) await db(`bybit_watch?bot_id=eq.${encodeURIComponent(b.bot_id)}`, "PATCH", { active: false });
     await db("bybit_state?id=eq.1", "PATCH", { ...(snap ? { snapshot: snap } : {}), error, error_since: errorSince, active_alerts: [...active], updated_at: now.toISOString() });
     return Response.json({ ok: !error });

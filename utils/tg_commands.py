@@ -308,10 +308,12 @@ def listen(seconds: float) -> None:
             if str((msg.get("chat") or {}).get("id")) != str(TELEGRAM_CHAT_ID):
                 continue                               # only answer the owner
             txt = msg.get("text") or ""
-            if not txt.startswith("/"):
-                continue
             try:
-                reply = handle(txt)
+                if txt.startswith("/"):
+                    reply = handle(txt)
+                else:                                  # "CATI long" or a pasted Bot ID
+                    from utils import bybit_eye
+                    reply = bybit_eye.answer(txt)
             except Exception as exc:                   # noqa: BLE001
                 reply = f"⚠️ Command failed: {exc}"
             if reply:

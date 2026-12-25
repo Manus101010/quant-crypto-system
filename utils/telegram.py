@@ -41,8 +41,9 @@ def split_text(text: str, limit: int = 3900) -> list[str]:
 
 
 def send_message(text: str, *, parse_mode: str = "HTML",
-                 disable_preview: bool = True) -> bool:
+                 disable_preview: bool = True, buttons: list[str] | None = None) -> bool:
     """
+    `buttons` shows one tap replies (their text comes back as a normal message).
     Send a message to the configured chat. Returns True on success, False on
     a no-op (unconfigured) or failure. Never raises.
     """
@@ -61,6 +62,9 @@ def send_message(text: str, *, parse_mode: str = "HTML",
         "parse_mode": parse_mode,
         "disable_web_page_preview": disable_preview,
     }
+    if buttons:
+        payload["reply_markup"] = {"keyboard": [[{"text": b} for b in buttons[i:i + 2]] for i in range(0, len(buttons), 2)],
+                                   "one_time_keyboard": True, "resize_keyboard": True}
     try:
         r = requests.post(url, json=payload, timeout=_TIMEOUT)
         if r.status_code != 200:

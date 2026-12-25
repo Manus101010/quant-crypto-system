@@ -3,7 +3,7 @@
 // starting points: every read is logged and graded so they can be tuned (docs/OVERWATCH.md).
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
 type Dict = Record<string, any>;
-export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number } };
+export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number | null; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number } };
 export type Market = { m5: Bar[]; m15: Bar[]; h1: Bar[]; h4: Bar[] };
 export type Input = { trade: Trade; coin: Market; btc: Market; oi: { t: number; v: number }[]; btcOi: { t: number; v: number }[]; longShare: { t: number; v: number }[]; taker: { buy: number; sell: number; mins: number } | null; peakPnl: number; now: number };
 
@@ -113,6 +113,15 @@ export function flow(i: Input, dir: number) {
   const loading = oi1h != null && oi1h >= 5 && dir * px1h <= -a;
   return { oi1h, px1h, delta, deltaMins: i.taker?.mins ?? null, longShare: i.longShare.length ? 100 * last(i.longShare).v : null, longShareWas: l ? 100 * l.v : null, against: loading };
 }
+// Overheated? And did he get in late? Counts towards WATCH, never towards "rolling over":
+// a stretched coin can keep running, it just has further to fall.
+export function stretch(c15: Bar[], h1: ReturnType<typeof trend>, h4: ReturnType<typeof trend>, rel: number, i: Input, dir: number) {
+  const at = c15.filter((b) => b.t + 900 <= i.trade.opened), c = (at.length >= 20 ? at : c15).map((b) => b.c), from = i.trade.entry ? dir * Math.log(i.trade.entry) : last(c);
+  const mid = sma(c, 20), entryAbove = 100 * (from - mid), entryAtr = (from - mid) / atr(at.length >= 20 ? at : c15), nowAbove = 100 * (last(c15).c - sma(c15.map((b) => b.c), 20));
+  const hot = h1.rsi >= 80 && h1.aboveBand ? 2 : h1.rsi >= 75 || (h1.aboveBand && h4.aboveBand) ? 1 : 0;
+  const late = entryAtr >= 3, losing = i.trade.pnl < 0;
+  return { hot, late, entryAbove, nowAbove, blowoff: rel >= 10, vote: hot + (hot && rel >= 10 ? 1 : 0) + (late && losing ? 1 : 0) };
+}
 // Our own estimate, not CoinGlass: new open interest placed at its price, with guessed leverage.
 export function clusters(bars: Bar[], oi: { t: number; v: number }[], price: number) {
   const px = new Map(bars.map((x) => [x.t, x])), levels: { p: number; w: number; long: boolean; t: number }[] = [];
@@ -133,6 +142,7 @@ export function analyse(i: Input) {
   const s15 = structure(c15), s5 = structure(c5), btc = bitcoin(i, dir), rs = strength(i, dir, btc.beta), vol = volume(c15, i.coin.m15), can = candles(c15), fl = flow(i, dir);
   const peak = Math.max(i.peakPnl, i.trade.pnl), base = i.trade.equity - i.trade.pnl, meaningful = peak >= 0.03 * base;
   const giveBack = meaningful ? (100 * (peak - i.trade.pnl)) / peak : 0;
+  const st = stretch(c15, T.h1, T.h4, vol.rel, i, dir);
   const rolling = (t: typeof T.h1) => t.lostMid || (!t.sarUp && t.slope < 0.3);
   const votes: Dict = {
     structure: s15.broken ? 3 : s5.broken ? 1 : 0,
@@ -141,10 +151,10 @@ export function analyse(i: Input) {
     candles: can.length ? 1 : 0,
     volume: vol.climax || vol.weakPush || fl.against ? 1 : 0,
     bitcoin: btc.vote, strength: rs.vote,
-    grid: giveBack >= 40 ? 2 : giveBack >= 25 ? 1 : 0,
+    grid: giveBack >= 40 ? 2 : giveBack >= 25 ? 1 : 0, stretched: st.vote,
   };
-  const score = sum(Object.values(votes) as number[]);
-  const raw = score >= 6 && (votes.structure >= 3 || (votes.structure && votes.trend === 2)) ? "ROLLING OVER" : score >= 4 ? "WATCH" : "HEALTHY";
+  const score = sum(Object.values(votes) as number[]), turn = score - st.vote;
+  const raw = turn >= 6 && (votes.structure >= 3 || (votes.structure && votes.trend === 2)) ? "ROLLING OVER" : score >= 4 ? "WATCH" : "HEALTHY";
   const g = i.trade.grid;
   // Nearest level that would count against the trade: the last swing or the Bollinger midline.
   const near = [s15.floor, T.m15.mid].filter((x) => x < T.m15.c);
@@ -155,7 +165,7 @@ export function analyse(i: Input) {
       peakPnl: peak, giveBackPct: giveBack, exposure: i.trade.equity > 0 ? i.trade.notional / i.trade.equity : null, grid: g ?? null,
       trend: { m15: word(T.m15), h1: word(T.h1), h4: word(T.h4), rsi1h: dir > 0 ? T.h1.rsi : 100 - T.h1.rsi, stretched1h: T.h1.aboveBand, stretched4h: T.h4.aboveBand, midline15: back(T.m15.mid) },
       turnLevel: back(near.length ? Math.max(...near) : last(c15).l), lastSwing: s15.ceiling === s15.ceiling ? back(s15.ceiling) : null, madeWeakerSwing: s15.lowerHigh, broken15: s15.broken,
-      candles: can, volume: vol, flow: fl, btc, rs, heat: clusters(i.btc.m5, i.btcOi, btc.price),
+      candles: can, stretch: st, volume: vol, flow: fl, btc, rs, heat: clusters(i.btc.m5, i.btcOi, btc.price),
     },
   };
 }
@@ -182,6 +192,9 @@ export function say(state: string, f: Dict, why: string): string {
   o.push(`Relative strength ${r.verdict}: on Bitcoin's ${L ? "red" : "green"} candles (${pc(r.btcBad)}) it moved ${pc(r.coinBad)}`);
   const t = f.trend, w: Dict = { with: "with you", flat: "flat", against: "against you" };
   o.push(`Trend: 15m ${w[t.m15]}, 1h ${w[t.h1]}, 4h ${w[t.h4]}. RSI 1h ${t.rsi1h.toFixed(0)}${t.stretched1h ? ", stretched" : ""}`);
+  const q = f.stretch, side = (x: number) => `${Math.abs(x).toFixed(1)}% ${(x >= 0) === L ? "above" : "below"} the 15m midline`;
+  if (q.late) o.push(`Late entry: you got in ${side(q.entryAbove)}. A pullback to it would hurt`);
+  else if (q.hot === 2) o.push(`Overheated: price is ${side(q.nowAbove)}`);
   const v = f.flow, bits = [`Volume ${f.volume.rel.toFixed(1)}x normal`];
   if (v.oi1h != null) bits.push(`open interest ${pc(v.oi1h)} in 1h`);
   if (v.delta != null) bits.push(`${v.delta >= 0 ? "buyers" : "sellers"} ahead by ${Math.abs(v.delta).toFixed(0)}% over the last ${v.deltaMins.toFixed(0)} min`);
@@ -192,3 +205,7 @@ export function say(state: string, f: Dict, why: string): string {
   o.push(f.broken15 ? `Turn confirmed on the 15m. It needs to get back ${L ? "above" : "below"} ${px(f.lastSwing)} to cancel that` : `What would change my mind: a 15m close ${L ? "below" : "above"} ${px(f.turnLevel)}`);
   return o.join("\n");
 }
+
+// The helpers' scoreboard, shown by /overwatch.
+const HELPERS: [string, string, number][] = [["Bitcoin", "bitcoin", 2], ["Strength", "strength", 2], ["Structure", "structure", 3], ["Trend", "trend", 2], ["1h and 4h", "higher", 2], ["Candles", "candles", 1], ["Volume and flow", "volume", 1], ["Grid", "grid", 2], ["Overheated", "stretched", 4]];
+export const board = (v: Dict) => "Helpers (0 = no worry): " + HELPERS.map(([n, k, m]) => `${n} ${v[k]}/${m}`).join(", ");

@@ -1,6 +1,6 @@
 // Every 5 minutes (pg_cron): read each open trade, vote, log, and queue a message when due.
 // Uses only Bybit's public market data plus the snapshot bybit-eye already saved.
-import { analyse, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
+import { analyse, board, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 type Dict = Record<string, any>;
 const key = env("SUPABASE_SERVICE_ROLE_KEY"), H = { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
@@ -9,9 +9,11 @@ async function db(path: string, method = "GET", body?: unknown, prefer = "return
   if (!r.ok) throw new Error(`database HTTP ${r.status} on ${path.split("?")[0]}`);
   return method === "GET" ? await r.json() : null;
 }
-async function pub(path: string, q: Dict) {
-  const r = await fetch(`https://api.bybit.com/v5/market/${path}?${new URLSearchParams({ category: "linear", ...q })}`);
-  const d = await r.json(); if (d.retCode !== 0) throw new Error(`${path} ${d.retCode}: ${d.retMsg}`); return d.result.list as any[];
+async function pub(path: string, q: Dict, tries = 3): Promise<any[]> {
+  try {
+    const r = await fetch(`https://api.bybit.com/v5/market/${path}?${new URLSearchParams({ category: "linear", ...q })}`, { signal: AbortSignal.timeout(8000) });
+    const d = await r.json(); if (d.retCode !== 0) throw new Error(`${path} ${d.retCode}: ${d.retMsg}`); return d.result.list;
+  } catch (e) { if (tries <= 1) throw e; await new Promise((k) => setTimeout(k, 700)); return pub(path, q, tries - 1); }
 }
 const bars = async (symbol: string, mins: number, now: number): Promise<Bar[]> => closed((await pub("kline", { symbol, interval: String(mins), limit: "200" })).map((k) => ({ t: +k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[6] })), mins, now);
 const market = async (s: string, now: number): Promise<Market> => { const [m5, m15, h1, h4] = await Promise.all([5, 15, 60, 240].map((m) => bars(s, m, now))); return { m5, m15, h1, h4 }; };
@@ -28,6 +30,9 @@ export function trades(snap: Dict): Trade[] {
     const im = +p.positionIM || +p.positionValue / (+p.leverage || 1), pnl = +p.unrealisedPnl;
     out.push({ id: `pos:${p.symbol}:${p.side}:${p.createdTime}`, symbol: p.symbol, side: p.side === "Sell" ? "short" : "long", mark: +p.markPrice, pnl, pnlPct: (100 * pnl) / im, entry: +p.avgPrice, liq: +p.liqPrice || 0, notional: +p.positionValue, equity: im + pnl, opened: +p.createdTime / 1000 });
   }
+  // A bot he named by coin only: no Bot ID needed, P&L comes from the money in it.
+  const n = snap?.fresh, m = snap?.manual;
+  if (n && m) out.push({ id: `bot:${n.id}`, symbol: m.symbol, side: m.side, mark: 0, pnl: n.invested ? n.equity - n.invested : 0, pnlPct: n.invested ? 100 * (n.equity / n.invested - 1) : 0, entry: null, liq: 0, notional: 0, equity: n.equity, opened: n.opened ?? Date.parse(m.created_at) / 1000 });
   return out;
 }
 async function grade(now: number) {
@@ -51,8 +56,10 @@ Deno.serve(async (req) => {
     const fresh = acct && !acct.error && now - Date.parse(acct.updated_at) / 1000 < 600, open = fresh ? trades(acct.snapshot) : [];
     if (open.length) {
       const [btc, btcOi] = await Promise.all([market("BTCUSDT", now), oi("BTCUSDT")]);
-      for (const t of open.slice(0, 3)) try {
+      for (const t of open.slice(0, 5)) try {
         const [coin, coinOi, share, tape, [mem]] = await Promise.all([market(t.symbol, now), oi(t.symbol), series("account-ratio", { symbol: t.symbol, period: "5min", limit: "50" }, (x) => +x.buyRatio), pub("recent-trade", { symbol: t.symbol, limit: "1000" }), db(`overwatch_state?trade_id=eq.${encodeURIComponent(t.id)}`)]);
+        if (now - (coin.m5.at(-1)?.t ?? 0) > 1200) throw new Error("price data is old");
+        if (!t.mark) t.mark = coin.m5.at(-1)!.c;
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);
         const input: Input = { trade: t, coin, btc, oi: coinOi, btcOi, longShare: share, taker: tape.length ? { buy: side("Buy"), sell: side("Sell"), mins: Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000) } : null, peakPnl: +(mem?.peak_pnl ?? 0), now };
         const a = analyse(input), prev: Mem = mem ?? { state: "HEALTHY", pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, a.raw, a.score);
@@ -60,13 +67,22 @@ Deno.serve(async (req) => {
         const jolt = a.facts.btc.shock && age("last_shock_at") > 2700;
         const why = !mem ? "first look" : next.changed ? `was ${prev.state.toLowerCase()}` : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= 1740 ? "30 minute update" : "";
         const iso = new Date(now * 1000).toISOString(), text = say(next.state, a.facts, why);
-        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, last_text: text, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
+        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
         await db("overwatch_log", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, at: iso, price: t.mark, state: next.state, raw: a.raw, score: a.score, votes: a.votes, facts: a.facts, sent: why || null });
         if (why && cfg?.live) await db("bybit_alerts", "POST", { key: `ow:${t.id}`, text, kind: next.changed || jolt || !mem ? "ow_change" : "ow_update", facts: { state: next.state, why, score: a.score, votes: a.votes, ...a.facts } });
         done.push({ symbol: t.symbol, state: next.state, raw: a.raw, score: a.score, why });
-      } catch (e) { done.push({ symbol: t.symbol, error: (e as Error).message }); console.error(t.symbol, e); }
+      } catch (e) {
+        if (t.id.startsWith("bot:") && /symbol|10001/i.test((e as Error).message)) {
+          const n = acct.snapshot.fresh;
+          await db(`overwatch_manual?open_id=eq.${encodeURIComponent(n.id)}`, "DELETE").catch(() => null);
+          if (cfg?.live) await db("bybit_alerts", "POST", { key: `new:${n.id}`, kind: "ask_coin", facts: n, text: `I can't find ${t.symbol} on Bybit futures. Which coin is your new bot?` }).catch(() => null);
+          continue;
+        }
+        done.push({ symbol: t.symbol, error: (e as Error).message }); console.error(t.symbol, e); }
     }
-    await grade(now);
+    const bad = done.find((d) => d.error);
+    await db("overwatch_config?id=eq.1", "PATCH", bad ? { last_error: `${bad.symbol}: ${bad.error}`.slice(0, 200) } : { last_ok: new Date(now * 1000).toISOString(), last_error: null });
+    await grade(now).catch((e) => console.error("grading", e));
     return Response.json({ ok: !done.some((d) => d.error), done });
   } catch (e) { console.error(e); return Response.json({ ok: false, error: (e as Error).message, done }, { status: 500 }); }
 });

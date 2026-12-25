@@ -88,3 +88,67 @@ def test_old_reads_are_not_paid_for(monkeypatch):
     monkeypatch.setattr(ow, "write", lambda *a: pytest.fail("paid for old news"))
     c = C(bybit_alerts=[_read(1, created_at=(NOW - dt.timedelta(minutes=30)).isoformat())])
     assert be.send_alerts(lambda m: True, c, NOW) == 1
+
+
+FRESH = {"id": "open:1798208927", "invested": 438.79, "equity": 437.0}
+
+
+def _world(monkeypatch, fresh=FRESH, **k):
+    from triggers import db
+    d = {}
+    monkeypatch.setattr(db, "get_state", d.get)
+    monkeypatch.setattr(db, "set_state", d.__setitem__)
+    return C(bybit_state=[{"id": 1, "updated_at": NOW.isoformat(), "snapshot": {"bots": [], "positions": [], "fresh": fresh}}],
+             overwatch_config=[{"id": 1, "live": True, "last_ok": NOW.isoformat(), "last_error": None}], **k)
+
+
+@pytest.mark.parametrize("said,coin,side", [("CATI long", "CATIUSDT", "long"), ("cati Short", "CATIUSDT", "short"),
+                                            ("CATIUSDT long", "CATIUSDT", "long"), ("$1000PEPE long.", "1000PEPEUSDT", "long")])
+def test_naming_the_coin_is_enough(monkeypatch, said, coin, side):
+    c = _world(monkeypatch)
+    assert "Got it" in be.answer(said, c)
+    assert c.t["overwatch_manual"] == [{"open_id": "open:1798208927", "symbol": coin, "side": side}]
+
+
+def test_ordinary_chat_is_ignored_and_nothing_new_is_explained(monkeypatch):
+    c = _world(monkeypatch)
+    for t in ("thanks", "how long", "should I go long here", "go short", "ok"):
+        assert be.answer(t, c) is None
+    c = _world(monkeypatch, fresh=None)
+    assert "can't see a new grid bot" in be.answer("CATI long", c)
+    assert "overwatch_manual" not in c.t
+
+
+def test_new_bot_question_has_buttons_and_is_asked_once(monkeypatch):
+    c = _world(monkeypatch, overwatch_state=[{"symbol": "CATIUSDT", "side": "long"}], bybit_alerts=[
+        {"id": i, "key": "new", "kind": "ask_coin", "text": "New grid bot spotted", "delivered_at": None, "created_at": NOW.isoformat()} for i in (1, 2)])
+    out = []
+    be.send_alerts(lambda m, buttons=None: out.append((m, buttons)) or True, c, NOW)
+    assert len(out) == 1 and out[0][1][:2] == ["CATI long", "CATI short"]
+    assert all(r["delivered_at"] for r in c.t["bybit_alerts"])
+
+
+def test_watchdog_speaks_once_when_blind_and_once_when_back(monkeypatch):
+    c = _world(monkeypatch)
+    assert be.health(c, NOW) is None
+    late = NOW + dt.timedelta(minutes=30)
+    assert "stopped seeing" in be.health(c, late) and be.health(c, late) is None
+    assert "back" in be.health(c, NOW)
+
+
+def test_watchdog_notices_overwatch_failing_on_an_open_trade(monkeypatch):
+    c = _world(monkeypatch)
+    c.t["bybit_state"][0]["snapshot"]["positions"] = [{"symbol": "X"}]
+    c.t["overwatch_config"][0].update(last_ok=(NOW - dt.timedelta(minutes=25)).isoformat(), last_error="XUSDT: price data is old")
+    assert "price data is old" in be.health(c, NOW)
+
+
+def test_empty_credit_is_mentioned_once_a_day(monkeypatch):
+    c = _world(monkeypatch, bybit_alerts=[_read(1)])
+    monkeypatch.setattr(ow, "write", lambda *a: None)
+    monkeypatch.setattr(ow, "last_error", "BadRequestError")
+    out = []
+    be.send_alerts(lambda m: out.append(m) or True, c, NOW)
+    c.t["bybit_alerts"].append(_read(2))
+    be.send_alerts(lambda m: out.append(m) or True, c, NOW)
+    assert "credit may have run out" in out[0] and "credit" not in out[1]

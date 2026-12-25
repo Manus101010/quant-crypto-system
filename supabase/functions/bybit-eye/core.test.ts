@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { assertReadOnly, call, evaluate, fundingCostPerHour, sign, snapshot } from "./core.ts";
+import { assertReadOnly, call, evaluate, findNew, fundingCostPerHour, sign, snapshot } from "./core.ts";
 const never = (async () => { throw new Error("network used"); }) as any;
 test("signature matches HMAC SHA256", async () => assert.equal(await sign("s", "abc"), createHmac("sha256", "s").update("abc").digest("hex")));
 test("trading and transfer paths are refused before any request", async () => {
@@ -46,4 +46,22 @@ test("a closed bot gives one closed alert and no others", async () => {
 test("open time comes from Bybit when known", () => {
   const k = evaluate([{ ...bot, opened_ms: now.getTime() - 4 * 3.6e6 }], now).map((a) => a.key);
   assert.deepEqual(k, ["time:1"]);
+});
+const ov = (eq: number) => ({ list: [{ accountType: "TradingBot", categories: [{ category: "Futures Grid Bot", coinDetail: [{ coin: "USDT", equity: String(eq) }] }] }] });
+const hist = [{ description: "fundingAccountRecordTransferToTradingBot", createTime: "1798208927", txnAmt: "438.7898" }, { description: "fundingAccountRecordTransferOutTradingBot", createTime: "1798208736", txnAmt: "438.7" }, { description: "fundingAccountRecordTransferToTradingBot", createTime: "1798193033", txnAmt: "329.8497" }];
+const running = (eq: number, ms: number) => ({ closed: false, detail: { equity: String(eq), create_time: String(ms) } });
+test("a new bot is spotted from the money, a known one is not", () => {
+  const n = findNew(ov(437.42), hist, [])!; assert.equal(n.id, "open:1798208927"); assert.equal(n.invested, 438.7898); assert.equal(n.equity, 437.42);
+  assert.equal(findNew(ov(437.42), hist, [running(436.9, 1798208927100)]), null);
+  assert.equal(findNew(ov(0), hist, []), null);
+});
+test("a second bot is spotted next to a watched one", () => {
+  const n = findNew(ov(700), hist, [running(320, 1798193033043)])!; assert.equal(n.id, "open:1798208927"); assert.ok(Math.abs(n.equity - 380) < 1e-9);
+});
+test("no guess while a watched bot can't be read", () => assert.equal(findNew(ov(437), hist, [{ error: "x" }]), null));
+test("asks for the coin, reminds once, and warns before the key runs out", () => {
+  const fresh = { id: "open:1", invested: 438.79, equity: 437, opened: now.getTime() / 1000 - 60 };
+  assert.deepEqual(evaluate([], now, { fresh, key_days_left: 89 }).map((a) => a.key), ["new:open:1"]);
+  assert.equal(evaluate([], now, { fresh: { ...fresh, opened: fresh.opened - 1000 } }).length, 2);
+  assert.deepEqual(evaluate([], now, { key_days_left: 14 }).map((a) => a.key), ["apikey:14"]);
 });
