@@ -22,4 +22,5 @@ print("CHECK geo-blocked venues:", sorted(X._geo_blocked) or "none")
 print("CHECK valid setups:", res.get("actionable"), "| long gate:", res.get("long_gate_reason") or "open")
 print("CHECK statuses:", dict(Counter(r.get("_status") for r in res.get("candidates", []))))
 print("CHECK would arm:", [(a["symbol"], a["direction"], a["setup_label"]) for a in res.get("armed", [])])
-sys.exit(0 if res.get("actionable", 0) > 0 else 1)
+# Finding no trades is a normal result. Fail (and email) only if the scan saw no market.
+sys.exit(1 if res.get("universe_empty") else 0)
