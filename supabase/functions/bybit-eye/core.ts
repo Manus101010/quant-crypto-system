@@ -2,6 +2,7 @@
 export const GET_PATHS = new Set([
   "/v5/user/query-api", "/v5/account/wallet-balance",
   "/v5/position/list", "/v5/market/tickers",
+  "/v5/asset/asset-overview", "/v5/asset/fundinghistory",
 ]);
 // Bybit offers this query only as a POST. Nothing else may be POSTed.
 export const POST_PATHS = new Set(["/v5/fgridbot/detail"]);
@@ -51,8 +52,15 @@ export function fundingCostPerHour(side: string, rate: number, intervalHours: nu
   return ((side === "short" ? -rate : rate) * 100) / (intervalHours || 8);
 }
 
-export function evaluate(bots: Dict[], now: Date): { key: string; text: string }[] {
-  const out: { key: string; text: string }[] = [];
+export type Alert = { key: string; text: string; kind?: string; facts?: Dict };
+export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
+  const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
+  if (n) {
+    const amt = n.invested ? `${Number(n.invested).toFixed(2)} USDT` : `about ${Number(n.equity).toFixed(0)} USDT`;
+    out.push({ key: `new:${n.id}`, kind: "ask_coin", facts: n, text: `New grid bot spotted (${amt}). Which coin and side? Tap below, or type it like: CATI long` });
+    if (n.opened && now.getTime() / 1000 - n.opened > 900) out.push({ key: `new2:${n.id}`, kind: "ask_coin", facts: n, text: `I still can't watch your new bot (${amt}). Tell me the coin and side, like: CATI long` });
+  }
+  for (const d of [14, 3]) if (days != null && Number(days) <= d) out.push({ key: `apikey:${d}`, text: `Your Bybit API key for me runs out in ${days} days. After that I can't see your trades. Ask Claude to walk you through a new one` });
   for (const b of bots) {
     const t = `${b.symbol} ${b.side} grid`, id = b.bot_id;
     if (b.closed) { out.push({ key: `closed:${id}`, text: `${t} has closed on Bybit. I have stopped watching it` }); continue; }
@@ -68,8 +76,25 @@ export function evaluate(bots: Dict[], now: Date): { key: string; text: string }
   return out;
 }
 
+// Bybit has no "list my bots" call, but it shows the money moving into one. Money sitting in
+// grid bots that no known bot explains = a bot he just opened and we aren't watching yet.
+export function findNew(overview: Dict, history: Dict[], bots: Dict[]): Dict | null {
+  const acct = (overview.list ?? []).find((x: Dict) => x.accountType === "TradingBot");
+  const usdt = (acct?.categories ?? []).flatMap((c: Dict) => c.coinDetail ?? []).filter((c: Dict) => c.coin === "USDT").reduce((a: number, c: Dict) => a + Number(c.equity || 0), 0);
+  const mine = bots.filter((b) => !b.closed && !b.error), known = mine.reduce((a, b) => a + Number(b.detail?.equity || 0), 0);
+  if (bots.some((b) => b.error)) return null;                    // can't tell while one is unreadable
+  const equity = usdt - known;
+  if (equity < 10 || equity < 0.1 * usdt) return null;
+  const seen = bots.map((b) => Number(b.detail?.create_time || 0) / 1000).filter(Boolean);
+  const opens = history.filter((h) => /TransferToTradingBot/i.test(h.description ?? "") && !seen.some((t) => Math.abs(t - Number(h.createTime)) < 90))
+    .sort((a, b) => Number(b.createTime) - Number(a.createTime));
+  const o = opens.find((h) => equity > 0.2 * Number(h.txnAmt) && equity < 5 * Number(h.txnAmt)) ?? null;
+  return { id: `open:${o ? o.createTime : "unknown"}`, equity, invested: o ? Number(o.txnAmt) : null, opened: o ? Number(o.createTime) : null };
+}
+
 export async function snapshot(watch: Dict[], key: string, secret: string, f = fetch): Promise<Dict> {
-  assertReadOnly(await call("GET", "/v5/user/query-api", {}, key, secret, f));
+  const info = await call("GET", "/v5/user/query-api", {}, key, secret, f);
+  assertReadOnly(info);
   const wallet = await call("GET", "/v5/account/wallet-balance", { accountType: "UNIFIED" }, key, secret, f);
   const pos = await call("GET", "/v5/position/list", { category: "linear", settleCoin: "USDT", limit: 200 }, key, secret, f);
   const bots: Dict[] = [];
@@ -83,9 +108,17 @@ export async function snapshot(watch: Dict[], key: string, secret: string, f = f
       const side = sideOf(g);
       if (/COMPLETED|CLOSED|CANCEL/i.test(String(g.status ?? ""))) { bots.push({ ...base, symbol, side, closed: true, detail: g }); continue; }
       const tk = (await call("GET", "/v5/market/tickers", { category: "linear", symbol }, key, secret, f)).list?.[0] ?? {};
+      // No level given? Warn at the edges of the grid itself.
+      base.price_above ??= Number(g.max_price) || null; base.price_below ??= Number(g.min_price) || null;
       bots.push({ ...base, symbol, opened_ms: Number(g.create_time || 0), detail: g, side, mark: Number(g.mark_price || tk.markPrice || 0), liq: Number(g.liquidation_price || 0),
         funding_cost_pct_hr: fundingCostPerHour(side, Number(tk.fundingRate || 0), Number(tk.fundingIntervalHour || 8)) });
     } catch (e) { bots.push({ ...base, error: (e as Error).message }); }
   }
-  return { wallet: wallet.list?.[0] ?? {}, positions: (pos.list ?? []).filter((p: Dict) => Number(p.size) > 0), bots };
+  let fresh: Dict | null = null, scan = "ok";
+  try {                                                          // a problem here must not blind the rest
+    const o = await call("GET", "/v5/asset/asset-overview", { accountType: "TradingBot" }, key, secret, f);
+    const h = await call("GET", "/v5/asset/fundinghistory", { limit: 20 }, key, secret, f);
+    fresh = findNew(o, h.list ?? [], bots);
+  } catch (e) { scan = (e as Error).message; }
+  return { key_days_left: info.deadlineDay ?? null, fresh, scan, wallet: wallet.list?.[0] ?? {}, positions: (pos.list ?? []).filter((p: Dict) => Number(p.size) > 0), bots };
 }

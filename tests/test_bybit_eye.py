@@ -30,6 +30,14 @@ class Q:
                 r.update(self.val)
         return NS(data=hit)
 
+    def order(self, *a, **k): return self
+    def limit(self, *a): return self
+
+    def upsert(self, row):
+        self.rows[:] = [r for r in self.rows if r.get("open_id") != row.get("open_id")]
+        self.rows.append(row)
+        return self
+
 
 class C:
     def __init__(self, **t): self.t = t

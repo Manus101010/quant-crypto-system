@@ -9,6 +9,8 @@ Does nothing without Supabase. Never shows balances or realised totals.
 from __future__ import annotations
 
 import datetime as dt
+import re
+import time
 from html import escape
 
 from utils.logger import get_logger
@@ -55,16 +57,157 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
     if c is None:
         return 0
     now = now or dt.datetime.now(dt.timezone.utc)
-    rows = (c.table("bybit_alerts").select("id,text,created_at")
+    rows = (c.table("bybit_alerts").select("id,key,text,created_at,kind,facts,ai_text,ai_verdict")
             .is_("delivered_at", "null").order("id").limit(50).execute().data or [])
     if not rows:
         return 0
     fresh = [r for r in rows if now - _ts(r["created_at"]) < dt.timedelta(hours=MAX_ALERT_AGE_H)]
-    if fresh and not send("🔔 <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"]) for r in fresh)):
-        return 0
-    c.table("bybit_alerts").update({"delivered_at": now.isoformat()}).in_(
-        "id", [r["id"] for r in rows]).execute()
-    return len(fresh)
+    asks = [r for r in fresh if r.get("kind") == "ask_coin"]
+    plain = [r for r in fresh if r not in asks and not str(r.get("kind") or "").startswith("ow_")]
+    stamp = {"delivered_at": now.isoformat()}
+    sent = 0
+    if plain and send("🔔 <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"]) for r in plain)):
+        sent += len(plain)
+        c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in plain]).execute()
+    if asks:                                           # one question is enough, the newest
+        if send("🔭 <b>Overwatch</b>\n" + escape(asks[-1]["text"]), buttons=_coin_buttons(c)):
+            sent += 1
+            c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in asks]).execute()
+    # Only the newest read of each trade matters if several have piled up.
+    reads = {r["key"]: r for r in fresh if r not in plain and r not in asks}
+    for r in reads.values():
+        extra = _overwatch(r, now)
+        if send(extra.pop("message")):
+            sent += 1
+            extra.update(stamp)
+        if extra:                                      # keep the wording, so a retry isn't paid twice
+            c.table("bybit_alerts").update(extra).eq("id", r["id"]).execute()
+    skip = [r["id"] for r in rows if r not in plain and r not in asks and r not in reads.values()]
+    if skip:
+        c.table("bybit_alerts").update(stamp).in_("id", skip).execute()
+    return sent
+
+
+ICON = {"HEALTHY": "🟢", "WATCH": "🟠", "ROLLING OVER": "🔴"}
+
+
+def _overwatch(r: dict, now: dt.datetime) -> dict:
+    """Word one Overwatch read. Claude if it can, the rule written text if not."""
+    f = r.get("facts") or {}
+    ai = {"text": r["ai_text"], "verdict": r.get("ai_verdict")} if r.get("ai_text") else None
+    if not ai and now - _ts(r["created_at"]) < dt.timedelta(minutes=20):    # don't pay to word old news
+        from utils import overwatch_ai
+        ai = overwatch_ai.write(r["kind"], f, r["text"])
+    note = "" if ai else _ai_note(now)
+    state = f.get("state") or "WATCH"
+    head = f"{ICON.get(state, '🟠')} <b>Overwatch · {escape(str(f.get('symbol') or '').replace('USDT', ''))} {escape(str(f.get('side') or ''))} · {escape(state.capitalize())}</b>"
+    body = ai["text"] if ai else r["text"].split("\n", 1)[-1]
+    if ai and ai["verdict"] != state:
+        body += f"\nMy scoring says {state.lower()}, but on balance I read it as {ai['verdict'].lower()}."
+    body += note
+    out = {"message": f"{head}\n{escape(body, quote=False)}"}
+    return {**out, "ai_text": ai["text"], "ai_verdict": ai["verdict"], "ai_cost": ai["cost"]} if ai and "cost" in ai else out
+
+
+def overwatch_text(c=None) -> str:
+    """Latest read of every trade he is watching, for /overwatch. Free: no AI call."""
+    c = c or _client()
+    if c is None:
+        return "Overwatch needs the Supabase connection."
+    now = dt.datetime.now(dt.timezone.utc)
+    rows = c.table("overwatch_state").select("last_text,updated_at").execute().data or []
+    live = [r["last_text"] for r in rows if now - _ts(r["updated_at"]) < dt.timedelta(minutes=15)]
+    return "🔭 <b>Overwatch</b>\n" + "\n\n".join(escape(t, quote=False) for t in live) if live else (
+        "🔭 No open trade that Overwatch can see. I spot a new grid bot within a minute or two and ask which coin it is.")
+
+
+def _ai_note(now: dt.datetime) -> str:
+    """Say once a day that Claude's wording is off, so an empty credit balance isn't silent."""
+    from triggers import db
+    from utils import overwatch_ai
+    if not overwatch_ai.last_error:
+        return ""
+    key = "overwatch:ai_note"
+    if db.get_state(key) == now.date().isoformat():
+        return ""
+    db.set_state(key, now.date().isoformat())
+    return "\n(Plain wording: Claude isn't available. Your API credit may have run out.)"
+
+
+def _coin_buttons(c) -> list[str]:
+    """Coins he traded last, then the scanner's latest signals, as one tap answers."""
+    picks: list[str] = []
+    try:
+        for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(6).execute().data or []:
+            coin = t["symbol"].replace("USDT", "")
+            picks += [f"{coin} {t['side']}", f"{coin} {'short' if t['side'] == 'long' else 'long'}"]
+        for t in c.table("triggers").select("symbol,direction,fired_at").eq("status", "fired").order("fired_at", desc=True).limit(4).execute().data or []:
+            picks.append(f"{t['symbol'].replace('-USD', '')} {t['direction']}")
+    except Exception as exc:                            # noqa: BLE001 (he can still type it)
+        log.warning("coin buttons failed: %s", exc)
+    return list(dict.fromkeys(picks))[:6]
+
+
+NAMED = re.compile(r"\s*\$?([A-Za-z0-9]{1,20}?)(?:/?USDT?)?[\s,]+(long|short)\s*[.!]?\s*$", re.I)
+
+
+def answer(text: str, c=None) -> str | None:
+    """'CATI long' names the new bot. A pasted Bot ID works too. Anything else: None."""
+    t = text.strip()
+    if re.fullmatch(r"\d{15,22}", t):
+        from utils.tg_commands import handle
+        return handle(f"/addbot {t}")
+    m = NAMED.match(t)
+    if not m or m.group(1).upper() in {"HOW", "GO", "GOING", "SO", "TOO", "AS", "VERY", "STILL", "NO", "NOT", "HERE", "IT", "THIS", "WAS", "IS"}:
+        return None
+    c = c or _client()
+    if c is None:
+        return "I can't reach the database right now. Try again in a minute."
+    rows = c.table("bybit_state").select("snapshot").eq("id", 1).execute().data
+    new = ((rows or [{}])[0].get("snapshot") or {}).get("fresh")
+    if not new:
+        return "I can't see a new grid bot that needs naming. I'll ask as soon as I spot one."
+    coin, side = m.group(1).upper(), m.group(2).lower()
+    c.table("overwatch_manual").upsert({"open_id": new["id"], "symbol": f"{coin}USDT", "side": side}).execute()
+    return (f"🔭 Got it: {coin} {side}. My first read comes within about 5 minutes.\n"
+            "Wrong coin? Just send the right one.\n"
+            "For liquidation and range warnings too, paste its Bot ID (Bybit, bot Details page).")
+
+
+def health(c=None, now: dt.datetime | None = None) -> str | None:
+    """Tell him once if a watcher stops, and once when it is back. Silence must mean all is well."""
+    from triggers import db
+    c = c or _client()
+    if c is None:
+        return None
+    now = now or dt.datetime.now(dt.timezone.utc)
+    rows = c.table("bybit_state").select("snapshot,updated_at").eq("id", 1).execute().data
+    if not rows:
+        return None
+    snap, bad = rows[0].get("snapshot") or {}, ""
+    if now - _ts(rows[0]["updated_at"]) > dt.timedelta(minutes=10):
+        bad = "I have stopped seeing your Bybit account, so no warnings right now. Keep an eye on your trade yourself."
+    elif snap.get("positions") or snap.get("manual") or any(not b.get("closed") and not b.get("error") for b in snap.get("bots") or []):
+        cfg = c.table("overwatch_config").select("live,last_ok,last_error").eq("id", 1).execute().data or [{}]
+        ok = cfg[0].get("last_ok")
+        if cfg[0].get("live") and (not ok or now - _ts(ok) > dt.timedelta(minutes=20)):
+            bad = "Overwatch can't read your trade" + (f" ({cfg[0]['last_error']})" if cfg[0].get("last_error") else "") + ". The basic Bybit warnings still work."
+    was = db.get_state("overwatch:health") or ""
+    if bool(bad) == bool(was):
+        return None
+    db.set_state("overwatch:health", bad)
+    return f"⚠️ {escape(bad, quote=False)}" if bad else "✅ Overwatch is back and watching."
+
+
+def _backup_details(c) -> None:
+    """Keep the backup sender's Telegram details current, only if he switched it on."""
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    cfg = c.table("overwatch_config").select("backup").eq("id", 1).execute().data
+    if cfg and cfg[0].get("backup") and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        c.rpc("telegram_backup_set", {"token": TELEGRAM_BOT_TOKEN, "chat": str(TELEGRAM_CHAT_ID)}).execute()
+
+
+_last_health = 0.0
 
 
 def relay() -> int:
@@ -73,6 +216,14 @@ def relay() -> int:
     if c is None:
         return 0
     from utils import telegram
+    global _last_health
+    if time.monotonic() - _last_health > 60:
+        _last_health = time.monotonic()
+        try:
+            if msg := health(c):
+                telegram.send_message(msg)
+        except Exception as exc:                        # noqa: BLE001 (alerts still go out)
+            log.warning("overwatch health check failed: %s", exc)
     return send_alerts(telegram.send_message, c)
 
 
@@ -83,8 +234,9 @@ def run() -> None:
     from utils import telegram
     try:
         sync_bots(c)
+        _backup_details(c)
     except Exception as exc:                        # noqa: BLE001 (alerts still go out)
-        log.warning("bybit_eye: bot sync failed: %s", exc)
+        log.warning("bybit_eye: bot sync failed: %s", type(exc).__name__)
     send_alerts(telegram.send_message, c)
 
 
@@ -128,4 +280,4 @@ def summary_line(c=None, now=None) -> str:
 
 def status_text(c=None, now=None) -> str:
     return summary_line(c, now) or ("👛 Nothing open that I can see on Bybit. "
-                                    "For a grid bot, send /addbot BOTID first.")
+                                    "I spot a new grid bot within a minute or two and ask which coin it is.")
