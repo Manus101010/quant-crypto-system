@@ -26,7 +26,7 @@ _HELP = ("🤖 <b>Commands</b>\n/status — market gate, BTC, armed setups, risk
          "/untook HYPE — undo\n/longs off | on — switch long alerts off/on\n/scan — run a scan now\n"
          "/guard short DOODUSDT grid 0.0016 0.0025 200 5x 263.86 [sl X] [@entry] — check a grid\n"
          "/guard long BTCUSDT 65000 63000 10x 50 — check a plain trade (entry stop lev margin)\n"
-         "/addbot BOTID — watch a Bybit grid bot · /rmbot BOTID · /bots\n/bybit — your open Bybit bots and positions\n"
+         "/addbot BOTID — watch a Bybit grid bot · /rmbot BOTID · /bots\n/bybit — your open Bybit bots and positions\n/overwatch — latest read of your open trade\n"
          "/desk SOL long [entry stop] — AI desk review (veto only) · /deskstats — is the desk helping?\n"
          "/bot SOL [investment] — grid bot plan for any coin (mode, range, leverage, stop; default $150)\n"
          "/movers — today's top 5 gainers and losers, each sorted into a state with a score\n"
@@ -170,6 +170,9 @@ def handle(text: str) -> str:
     if cmd == "/deskstats":
         from desk.agents.store import scorecard_text
         return scorecard_text()
+    if cmd == "/overwatch":
+        from utils import bybit_eye
+        return bybit_eye.overwatch_text()
     if cmd == "/bybit":
         from utils import bybit_eye
         return bybit_eye.status_text()

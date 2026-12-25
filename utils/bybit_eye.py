@@ -55,16 +55,61 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
     if c is None:
         return 0
     now = now or dt.datetime.now(dt.timezone.utc)
-    rows = (c.table("bybit_alerts").select("id,text,created_at")
+    rows = (c.table("bybit_alerts").select("id,key,text,created_at,kind,facts,ai_text,ai_verdict")
             .is_("delivered_at", "null").order("id").limit(50).execute().data or [])
     if not rows:
         return 0
     fresh = [r for r in rows if now - _ts(r["created_at"]) < dt.timedelta(hours=MAX_ALERT_AGE_H)]
-    if fresh and not send("🔔 <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"]) for r in fresh)):
-        return 0
-    c.table("bybit_alerts").update({"delivered_at": now.isoformat()}).in_(
-        "id", [r["id"] for r in rows]).execute()
-    return len(fresh)
+    plain = [r for r in fresh if not str(r.get("kind") or "").startswith("ow_")]
+    stamp = {"delivered_at": now.isoformat()}
+    sent = 0
+    if plain and send("🔔 <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"]) for r in plain)):
+        sent += len(plain)
+        c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in plain]).execute()
+    # Only the newest read of each trade matters if several have piled up.
+    reads = {r["key"]: r for r in fresh if r not in plain}
+    for r in reads.values():
+        extra = _overwatch(r, now)
+        if send(extra.pop("message")):
+            sent += 1
+            extra.update(stamp)
+        if extra:                                      # keep the wording, so a retry isn't paid twice
+            c.table("bybit_alerts").update(extra).eq("id", r["id"]).execute()
+    skip = [r["id"] for r in rows if r not in plain and r not in reads.values()]
+    if skip:
+        c.table("bybit_alerts").update(stamp).in_("id", skip).execute()
+    return sent
+
+
+ICON = {"HEALTHY": "🟢", "WATCH": "🟠", "ROLLING OVER": "🔴"}
+
+
+def _overwatch(r: dict, now: dt.datetime) -> dict:
+    """Word one Overwatch read. Claude if it can, the rule written text if not."""
+    f = r.get("facts") or {}
+    ai = {"text": r["ai_text"], "verdict": r.get("ai_verdict")} if r.get("ai_text") else None
+    if not ai and now - _ts(r["created_at"]) < dt.timedelta(minutes=20):    # don't pay to word old news
+        from utils import overwatch_ai
+        ai = overwatch_ai.write(r["kind"], f, r["text"])
+    state = f.get("state") or "WATCH"
+    head = f"{ICON.get(state, '🟠')} <b>Overwatch · {escape(str(f.get('symbol') or '').replace('USDT', ''))} {escape(str(f.get('side') or ''))} · {escape(state.capitalize())}</b>"
+    body = ai["text"] if ai else r["text"].split("\n", 1)[-1]
+    if ai and ai["verdict"] != state:
+        body += f"\nMy scoring says {state.lower()}, but on balance I read it as {ai['verdict'].lower()}."
+    out = {"message": f"{head}\n{escape(body, quote=False)}"}
+    return {**out, "ai_text": ai["text"], "ai_verdict": ai["verdict"], "ai_cost": ai["cost"]} if ai and "cost" in ai else out
+
+
+def overwatch_text(c=None) -> str:
+    """Latest read of every trade he is watching, for /overwatch. Free: no AI call."""
+    c = c or _client()
+    if c is None:
+        return "Overwatch needs the Supabase connection."
+    now = dt.datetime.now(dt.timezone.utc)
+    rows = c.table("overwatch_state").select("last_text,updated_at").execute().data or []
+    live = [r["last_text"] for r in rows if now - _ts(r["updated_at"]) < dt.timedelta(minutes=15)]
+    return "🔭 <b>Overwatch</b>\n" + "\n\n".join(escape(t, quote=False) for t in live) if live else (
+        "🔭 No open trade that Overwatch can see. For a grid bot, send /addbot BOTID first.")
 
 
 def relay() -> int:
