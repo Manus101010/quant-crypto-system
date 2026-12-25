@@ -194,7 +194,7 @@ export function say(state: string, f: Dict, why: string): string {
   o.push(`Trend: 15m ${w[t.m15]}, 1h ${w[t.h1]}, 4h ${w[t.h4]}. RSI 1h ${t.rsi1h.toFixed(0)}${t.stretched1h ? ", stretched" : ""}`);
   const q = f.stretch, side = (x: number) => `${Math.abs(x).toFixed(1)}% ${(x >= 0) === L ? "above" : "below"} the 15m midline`;
   if (q.late) o.push(`Late entry: you got in ${side(q.entryAbove)}. A pullback to it would hurt`);
-  else if (q.hot === 2) o.push(`Overheated: price is ${side(q.nowAbove)}`);
+  else if (q.hot === 2) o.push(`Overheated: price is ${side(q.nowAbove)}. Expect bigger swings`);
   const v = f.flow, bits = [`Volume ${f.volume.rel.toFixed(1)}x normal`];
   if (v.oi1h != null) bits.push(`open interest ${pc(v.oi1h)} in 1h`);
   if (v.delta != null) bits.push(`${v.delta >= 0 ? "buyers" : "sellers"} ahead by ${Math.abs(v.delta).toFixed(0)}% over the last ${v.deltaMins.toFixed(0)} min`);

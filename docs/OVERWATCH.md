@@ -46,3 +46,12 @@ at once only the newest is asked about.
 | Claude, credit or cap | plain wording, with a note once a day |
 | Bybit hiccup or "too many visits" | four tries over two addresses, then reported; old prices are refused |
 | Bybit API key nearly expired | warning at 14 and 3 days |
+
+## First replay (25 Dec 2026, `research/overwatch_replay.mts`)
+21 coins, 3 days, exact rules, prices only (no open interest, flow, entry or P&L helpers).
+- **The verdict did not predict the next 3 hours.** With the 1h trend: HEALTHY +0.16%, WATCH +0.45%,
+  ROLLING OVER +0.41% on average. ROLLING OVER beat holding to 6h in 9 of 17 simulated trades.
+- **Overheated did flag bigger swings:** a move of 3%+ against the trade within 3h happened 27% of the
+  time at score 0 and 50% at scores 2 and 3.
+- Small, overlapping sample from one market mood, coins picked with hindsight. Not proof either way.
+So he describes, he doesn't forecast. Don't tune on this sample; retest on 30+ days first.
