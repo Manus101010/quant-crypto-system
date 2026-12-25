@@ -18,7 +18,7 @@ DAILY_CAP_USD = 0.25
 # model, USD per million input tokens, USD per million output tokens (checked 25 Dec 2026)
 MODELS = {"ow_change": ("claude-sonnet-5-6", 2.0, 10.0),
           "ow_update": ("claude-haiku-5-5", 0.10, 0.50)}
-MAX_OUT = 1200
+MAX_OUT = 3000         # includes Claude's thinking; 1200 was used up before it wrote anything
 last_error = ""        # why the last call failed ("" = it worked, or only the cap stopped it)
 
 SYSTEM = """You are Overwatch, a calm quant analyst watching one open crypto trade for an
@@ -98,14 +98,16 @@ def write(kind: str, facts: dict, rule_text: str, client=None) -> dict | None:
         _add(worst)
         r = (client or _client()).messages.create(
             model=model, max_tokens=MAX_OUT, system=SYSTEM,
-            messages=[{"role": "user", "content": user}], timeout=40)
+            messages=[{"role": "user", "content": user}], timeout=40,
+            extra_body={"output_config": {"effort": "low"}})
         last_error = ""
         cost = (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6
         _add(cost - worst)
         raw = "".join(getattr(b, "text", "") for b in r.content if getattr(b, "type", "") == "text").strip()
         m = re.match(r"VERDICT:\s*(HEALTHY|WATCH|ROLLING OVER)\s*\n+(.+)", raw, re.S)
         if not m or getattr(r, "stop_reason", "") == "max_tokens":
-            log.warning("overwatch: AI reply not in the agreed form")
+            log.warning("overwatch: AI reply not in the agreed form (stop %s, %s tokens)",
+                        getattr(r, "stop_reason", ""), r.usage.output_tokens)
             return None
         text = re.sub(r"\s*[\u2013\u2014]\s*|\s+-\s+", ", ", m.group(2).strip())
         bad = unknown_numbers(text, user)
