@@ -26,7 +26,7 @@ _HELP = ("🤖 <b>Commands</b>\n/status — market gate, BTC, armed setups, risk
          "/untook HYPE — undo\n/longs off | on — switch long alerts off/on\n/scan — run a scan now\n"
          "/guard short DOODUSDT grid 0.0016 0.0025 200 5x 263.86 [sl X] [@entry] — check a grid\n"
          "/guard long BTCUSDT 65000 63000 10x 50 — check a plain trade (entry stop lev margin)\n"
-         "/addbot BOTID SYMBOL — watch a Bybit grid bot · /rmbot BOTID · /bots\n"
+         "/addbot BOTID — watch a Bybit grid bot · /rmbot BOTID · /bots\n/bybit — your open Bybit bots and positions\n"
          "/desk SOL long [entry stop] — AI desk review (veto only) · /deskstats — is the desk helping?\n"
          "/bot SOL [investment] — grid bot plan for any coin (mode, range, leverage, stop; default $150)\n"
          "/movers — today's top 5 gainers and losers, each sorted into a state with a score\n"
@@ -170,6 +170,9 @@ def handle(text: str) -> str:
     if cmd == "/deskstats":
         from desk.agents.store import scorecard_text
         return scorecard_text()
+    if cmd == "/bybit":
+        from utils import bybit_eye
+        return bybit_eye.status_text()
     if cmd in ("/addbot", "/rmbot", "/bots"):
         from guard.ledger import Ledger
         led = Ledger()
@@ -180,10 +183,24 @@ def handle(text: str) -> str:
         if not parts:
             return f"Usage: {cmd} BOTID" + (" SYMBOL (Bot ID is on the bot details page)" if cmd == "/addbot" else "")
         if cmd == "/addbot":
+            if not parts[0].isdigit():
+                return "That doesn't look like a Bot ID. It is the long number on the bot details page."
             led.add_grid_bot(parts[0], parts[1].upper() if len(parts) > 1 else None)
+            _sync_bots()
             return f"🤖 Watching grid bot {parts[0]}."
-        return "Removed." if led.remove_grid_bot(parts[0]) else "Not registered."
+        gone = led.remove_grid_bot(parts[0])
+        if gone:
+            _sync_bots()
+        return "Removed." if gone else "Not registered."
     return "Unknown command. " + _HELP
+
+
+def _sync_bots() -> None:
+    try:
+        from utils import bybit_eye
+        bybit_eye.sync_bots()
+    except Exception as exc:                        # noqa: BLE001 (the monitor retries)
+        log.warning("bybit bot sync failed: %s", exc)
 
 
 def _desk(arg: str) -> str:
@@ -253,18 +270,31 @@ def _guard(arg: str) -> str:
     return txt
 
 
+_TICK_S = 20      # longest wait between Bybit alert checks while listening
+
+
+def _tick() -> None:
+    """Pass on any Bybit alert the every minute watcher has queued."""
+    try:
+        from utils import bybit_eye
+        bybit_eye.relay()
+    except Exception as exc:                           # noqa: BLE001 (never break the loop)
+        log.warning("bybit alert relay failed: %s", exc)
+
+
 def listen(seconds: float) -> None:
-    """Answer commands for up to `seconds` (Telegram long-polling)."""
+    """Answer commands and relay Bybit alerts for up to `seconds` (Telegram long-polling)."""
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         time.sleep(seconds)
         return
     from triggers import db
     end = time.time() + seconds
     while (left := end - time.time()) > 1:
+        _tick()
         try:
             off = int(db.get_state("tg:offset") or 0)
-            r = requests.get(f"{_API}/getUpdates", timeout=min(50, left) + 10,
-                             params={"offset": off, "timeout": int(min(50, left))}).json()
+            r = requests.get(f"{_API}/getUpdates", timeout=min(_TICK_S, left) + 10,
+                             params={"offset": off, "timeout": int(min(_TICK_S, left))}).json()
         except Exception as exc:                       # noqa: BLE001 — never break the loop
             log.debug("tg listen error: %s", exc)
             time.sleep(min(10, max(left, 0)))

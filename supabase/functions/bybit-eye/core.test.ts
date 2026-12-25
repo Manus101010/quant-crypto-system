@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { assertReadOnly, call, evaluate, fundingCostPerHour, sign, snapshot } from "./core.ts";
+const never = (async () => { throw new Error("network used"); }) as any;
+test("signature matches HMAC SHA256", async () => assert.equal(await sign("s", "abc"), createHmac("sha256", "s").update("abc").digest("hex")));
+test("trading and transfer paths are refused before any request", async () => {
+  for (const p of ["/v5/order/create", "/v5/fgridbot/close", "/v5/fgridbot/create", "/v5/asset/withdraw/create"])
+    for (const m of ["GET", "POST"] as const) await assert.rejects(call(m, p, {}, "k", "s", never), /refused/);
+});
+test("only an explicit read only key passes", () => {
+  assert.doesNotThrow(() => assertReadOnly({ readOnly: 1 }));
+  for (const x of [{ readOnly: 0 }, {}, null]) assert.throws(() => assertReadOnly(x as any));
+});
+test("funding direction", () => {
+  assert.ok(Math.abs(fundingCostPerHour("short", -0.003, 1) - 0.3) < 1e-9);
+  assert.ok(fundingCostPerHour("long", -0.003, 1) < 0);
+});
+const now = new Date("2026-12-24T16:00:00Z");
+const bot = { bot_id: "1", symbol: "DIAUSDT", side: "short", mark: 0.17, liq: 0.3, price_above: 0.1745, price_below: 0.145, max_hours: 3, max_funding_pct_hr: 0.3, funding_cost_pct_hr: 0.1, first_seen: "2026-12-24T15:00:00Z" };
+test("alerts fire only when due", () => {
+  assert.equal(evaluate([bot], now).length, 0);
+  const k = evaluate([{ ...bot, mark: 0.175, liq: 0.18, funding_cost_pct_hr: 0.31, first_seen: "2026-12-24T12:00:00Z" }], now).map((a) => a.key.split(":")[0]);
+  assert.deepEqual(k, ["above", "fund", "time", "liq"]);
+});
+const fake = (ro: number, gridCode = 0) => (async (u: string) => {
+  const p = new URL(u).pathname;
+  const result: any = p.endsWith("query-api") ? { readOnly: ro } : p.endsWith("detail") ? { detail: { grid_mode: "FUTURE_GRID_MODE_SHORT", mark_price: "0.17", liquidation_price: "0.3" } }
+    : p.endsWith("tickers") ? { list: [{ fundingRate: "-0.004", fundingIntervalHour: "1" }] } : { list: [] };
+  return Response.json({ retCode: p.endsWith("detail") ? gridCode : 0, retMsg: "denied", result });
+}) as any;
+test("snapshot reads bots, and a refused bot becomes an alert", async () => {
+  const s = await snapshot([bot], "k", "s", fake(1));
+  assert.ok(Math.abs(s.bots[0].funding_cost_pct_hr - 0.4) < 1e-9);
+  const d = await snapshot([bot], "k", "s", fake(1, 10005));
+  assert.match(evaluate(d.bots, now)[0].text, /10005/);
+  await assert.rejects(snapshot([bot], "k", "s", fake(0)), /not Read-Only/);
+});
+test("a closed bot gives one closed alert and no others", async () => {
+  const f = (async (u: string) => { const p = new URL(u).pathname; return Response.json({ retCode: 0, result: p.endsWith("query-api") ? { readOnly: 1 } : p.endsWith("detail") ? { detail: { symbol: "DIAUSDT", grid_mode: "FUTURE_GRID_MODE_SHORT", status: "FUTURE_GRID_STATUS_COMPLETED" } } : { list: [] } }); }) as any;
+  const s = await snapshot([{ ...bot, symbol: "" }], "k", "s", f);
+  const a = evaluate(s.bots, now);
+  assert.deepEqual(a.map((x) => x.key), ["closed:1"]);
+  assert.match(a[0].text, /DIAUSDT short/);
+});
+test("open time comes from Bybit when known", () => {
+  const k = evaluate([{ ...bot, opened_ms: now.getTime() - 4 * 3.6e6 }], now).map((a) => a.key);
+  assert.deepEqual(k, ["time:1"]);
+});

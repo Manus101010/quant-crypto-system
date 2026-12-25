@@ -140,6 +140,13 @@ def summary(name: str, res: dict, regime_score) -> str:
         skipped.append(f"{len(res['crowded_excluded'])} crowded")
     if skipped:
         lines.append("🛡️ Skipped: " + " · ".join(skipped))
+    try:
+        from utils import bybit_eye
+        line = bybit_eye.summary_line()
+        if line:
+            lines.append("\n" + line)
+    except Exception as exc:                          # noqa: BLE001
+        log.debug("autoscan bybit line failed: %s", exc)
     lines.append(f"\n<a href='{_APP_URL}'>Open scanner</a> · <i>Signal only — you execute.</i>")
     return "\n".join(lines)
 

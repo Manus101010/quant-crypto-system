@@ -867,6 +867,11 @@ def main() -> None:
                 autoscan.run_due()
             except Exception as exc:                # noqa: BLE001 — never kill the loop
                 log.error("autoscan error: %s", exc)
+            try:                                    # Bybit account alerts, same chat
+                from utils import bybit_eye
+                bybit_eye.run()
+            except Exception as exc:                # noqa: BLE001 (never kill the loop)
+                log.warning("bybit alerts error: %s", exc)
             try:
                 s = poll_once()
                 # Heartbeat: ONE line every poll, so a quiet loop is distinguishable
