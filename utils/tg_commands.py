@@ -270,18 +270,31 @@ def _guard(arg: str) -> str:
     return txt
 
 
+_TICK_S = 20      # longest wait between Bybit alert checks while listening
+
+
+def _tick() -> None:
+    """Pass on any Bybit alert the every minute watcher has queued."""
+    try:
+        from utils import bybit_eye
+        bybit_eye.relay()
+    except Exception as exc:                           # noqa: BLE001 (never break the loop)
+        log.warning("bybit alert relay failed: %s", exc)
+
+
 def listen(seconds: float) -> None:
-    """Answer commands for up to `seconds` (Telegram long-polling)."""
+    """Answer commands and relay Bybit alerts for up to `seconds` (Telegram long-polling)."""
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
         time.sleep(seconds)
         return
     from triggers import db
     end = time.time() + seconds
     while (left := end - time.time()) > 1:
+        _tick()
         try:
             off = int(db.get_state("tg:offset") or 0)
-            r = requests.get(f"{_API}/getUpdates", timeout=min(50, left) + 10,
-                             params={"offset": off, "timeout": int(min(50, left))}).json()
+            r = requests.get(f"{_API}/getUpdates", timeout=min(_TICK_S, left) + 10,
+                             params={"offset": off, "timeout": int(min(_TICK_S, left))}).json()
         except Exception as exc:                       # noqa: BLE001 — never break the loop
             log.debug("tg listen error: %s", exc)
             time.sleep(min(10, max(left, 0)))

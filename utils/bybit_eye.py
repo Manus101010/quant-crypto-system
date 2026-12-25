@@ -67,6 +67,15 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
     return len(fresh)
 
 
+def relay() -> int:
+    """Send whatever is queued now. Called every ~20 s between polls, so it stays cheap."""
+    c = _client()
+    if c is None:
+        return 0
+    from utils import telegram
+    return send_alerts(telegram.send_message, c)
+
+
 def run() -> None:
     c = _client()
     if c is None:

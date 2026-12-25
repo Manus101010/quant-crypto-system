@@ -77,3 +77,29 @@ def test_stale_or_empty():
     assert "can't read" in be.summary_line(_state(updated_at=(NOW - dt.timedelta(hours=1)).isoformat()), NOW)
     empty = _state(snapshot={"bots": [], "positions": []})
     assert be.summary_line(empty, NOW) == "" and "Nothing open" in be.status_text(empty, NOW)
+
+
+def test_listen_relays_alerts_between_polls(monkeypatch):
+    """An alert goes out while waiting for commands, and a relay error never stops the loop."""
+    from triggers import db
+    from utils import tg_commands as tg
+    clock, ticks, waits = [0.0], [], []
+
+    def get(url, timeout, params):
+        waits.append(params["timeout"])
+        clock[0] += params["timeout"]
+        return NS(json=lambda: {"result": []})
+
+    def relay():
+        ticks.append(clock[0])
+        if len(ticks) == 2:
+            raise RuntimeError("supabase down")
+
+    monkeypatch.setattr(tg, "TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setattr(tg, "TELEGRAM_CHAT_ID", "1")
+    monkeypatch.setattr(tg, "time", NS(time=lambda: clock[0], sleep=lambda s: None))
+    monkeypatch.setattr(tg, "requests", NS(get=get))
+    monkeypatch.setattr(db, "get_state", lambda k: "0")
+    monkeypatch.setattr(be, "relay", relay)
+    tg.listen(900)
+    assert len(ticks) == 45 and max(waits) == 20
