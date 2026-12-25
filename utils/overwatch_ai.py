@@ -41,7 +41,9 @@ Give your view of the trade but don't order him to open or close it. The liquida
 clusters are our own rough estimate: call them that if you mention them. `side` is his
 position. `stretch` says whether the
 coin is overheated (`hot` 0 to 2) and whether he got in late (`late`); a late or overheated
-entry is worth saying even when the trend is fine. `turnLevel` is the price that would
+entry is worth saying even when the trend is fine. `levelBroken`, when present, is the price
+he was told would change your mind, and a 15m candle has now closed beyond it: say that right
+after the P&L and never answer HEALTHY. `turnLevel` is the price that would
 change your mind; trend words "with" and "against" are relative to it."""
 
 
@@ -76,7 +78,7 @@ def unknown_numbers(text: str, source: str) -> list[float]:
     known = _nums(source)
     ok = {1, 2, 3, 4, 5, 15, 30, 60}               # timeframes and small counts
     return [n for n in _nums(text) if n not in ok
-            and not any(abs(n - k) <= max(0.006 * abs(k), 0.51 if k >= 10 else 0.051 if k >= 1 else 0) for k in known)]
+            and not any(abs(n - k) <= max(0.006 * abs(k), 0.51 if k >= 10 else 0.051 if k >= 1 else 0.0051 if k >= 0.1 else 0) for k in known)]
 
 
 def _client():
@@ -88,6 +90,8 @@ def write(kind: str, facts: dict, rule_text: str, client=None) -> dict | None:
     """{text, verdict, cost} or None (cap reached, no key, or anything odd)."""
     global last_error
     model, pin, pout = MODELS.get(kind, MODELS["ow_update"])
+    if facts.get("hours") is not None:
+        facts = {**facts, "minutesOpen": round(facts["hours"] * 60)}
     user = json.dumps({"data": _round(facts), "rule_summary": rule_text}, separators=(",", ":"))
     try:
         worst = ((len(SYSTEM) + len(user)) / 2 * pin + MAX_OUT * pout) / 1e6
@@ -113,6 +117,9 @@ def write(kind: str, facts: dict, rule_text: str, client=None) -> dict | None:
         bad = unknown_numbers(text, user)
         if bad or len(text) > 1200:
             log.warning("overwatch: AI used numbers not in the data: %s", bad)
+            return None
+        if facts.get("levelBroken") and m.group(1) == "HEALTHY":
+            log.warning("overwatch: AI called a broken level healthy")
             return None
         return {"text": text, "verdict": m.group(1), "cost": round(cost, 6)}
     except Exception as exc:                            # noqa: BLE001 (backup wording takes over)

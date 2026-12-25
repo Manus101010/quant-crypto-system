@@ -163,7 +163,7 @@ def _week_ahead() -> str:
 def _movers() -> str:
     try:
         from desk import movers
-        return movers.text(movers.board())
+        return movers.text(movers.live())
     except Exception as exc:                       # noqa: BLE001
         log.debug("movers failed: %s", exc)
         return ""
@@ -171,7 +171,8 @@ def _movers() -> str:
 
 def _date_line() -> str:
     import zoneinfo
-    now = datetime.datetime.now(zoneinfo.ZoneInfo("Australia/Sydney"))
+    from config import home_tz
+    now = datetime.datetime.now(zoneinfo.ZoneInfo(home_tz()))
     return f"☀️ <b>{now.strftime('%a %d %b')}</b>"
 
 
@@ -229,7 +230,7 @@ def _movers_short() -> str:
     """Only the movers in a clean state; one line if there are none."""
     try:
         from desk import movers
-        b = movers.board()
+        b = movers.live()
     except Exception as exc:                       # noqa: BLE001
         log.debug("movers failed: %s", exc)
         return ""

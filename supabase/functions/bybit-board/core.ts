@@ -3,7 +3,7 @@ type Dict = Record<string, any>;
 export const MIN_TURNOVER = 5_000_000;   // 24h USDT on Bybit itself: thinner coins slip too much
 // Coin perps only: USDT, trading now, no dated futures, no stocks, metals or pre listings.
 export function coins(instruments: Dict[]): Set<string> {
-  return new Set(instruments.filter((i) => i.quoteCoin === "USDT" && i.status === "Trading" && i.contractType === "LinearPerpetual" && !i.isPreListing && !/stock|commod|metal|forex|index/i.test(i.symbolType ?? "")).map((i) => i.symbol));
+  return new Set(instruments.filter((i) => i.quoteCoin === "USDT" && i.status === "Trading" && i.contractType === "LinearPerpetual" && !i.isPreListing && !/stock|etf|commod|metal|forex|index/i.test(i.symbolType ?? "")).map((i) => i.symbol));
 }
 export function pick(tickers: Dict[], ok: Set<string>, n: number, floor = MIN_TURNOVER) {
   const all = tickers.filter((t) => ok.has(t.symbol) && +t.turnover24h >= floor && +t.lastPrice > 0)

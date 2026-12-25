@@ -1,6 +1,6 @@
 // Every 5 minutes (pg_cron): read each open trade, vote, log, and queue a message when due.
 // Uses only Bybit's public market data plus the snapshot bybit-eye already saved.
-import { analyse, board, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
+import { analyse, board, broke, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 type Dict = Record<string, any>;
 const key = env("SUPABASE_SERVICE_ROLE_KEY"), H = { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
@@ -65,13 +65,15 @@ Deno.serve(async (req) => {
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);
         const input: Input = { trade: t, coin, btc, oi: coinOi, btcOi, longShare: share, taker: tape.length ? { buy: side("Buy"), sell: side("Sell"), mins: Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000) } : null, peakPnl: +(mem?.peak_pnl ?? 0), now };
         const a = analyse(input), prev: Mem = mem ?? { state: "HEALTHY", pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, a.raw, a.score);
+        const lost = broke(mem?.level == null ? null : +mem.level, t.side, coin.m15.at(-1)!.c);
+        if (lost) { (a.facts as Dict).levelBroken = +mem.level; if (next.state === "HEALTHY") Object.assign(next, { state: "WATCH", pending: null, pending_n: 0, calm_n: 0, changed: true }); }
         const age = (k: string) => (mem?.[k] ? now - Date.parse(mem[k]) / 1000 : Infinity);
         const jolt = a.facts.btc.shock && age("last_shock_at") > 2700;
-        const why = !mem ? "first look" : next.changed ? `was ${prev.state.toLowerCase()}` : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= 1740 ? "30 minute update" : "";
+        const why = !mem ? "first look" : lost ? "my level broke" : next.changed ? `was ${prev.state.toLowerCase()}` : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= 1740 ? "30 minute update" : "";
         const iso = new Date(now * 1000).toISOString(), text = say(next.state, a.facts, why);
-        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
+        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, level: why || mem?.level == null ? a.facts.turnLevel : mem.level, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
         await db("overwatch_log", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, at: iso, price: t.mark, state: next.state, raw: a.raw, score: a.score, votes: a.votes, facts: a.facts, sent: why || null });
-        if (why && cfg?.live) await db("bybit_alerts", "POST", { key: `ow:${t.id}`, text, kind: next.changed || jolt || !mem ? "ow_change" : "ow_update", facts: { state: next.state, why, score: a.score, votes: a.votes, ...a.facts } });
+        if (why && cfg?.live) await db("bybit_alerts", "POST", { key: `ow:${t.id}`, text, kind: next.changed || lost || jolt || !mem ? "ow_change" : "ow_update", facts: { state: next.state, why, score: a.score, votes: a.votes, ...a.facts } });
         done.push({ symbol: t.symbol, state: next.state, raw: a.raw, score: a.score, why });
       } catch (e) {
         if (t.id.startsWith("bot:") && /symbol|10001/i.test((e as Error).message)) {

@@ -21,7 +21,7 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 _API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
-_HELP = ("🤖 <b>Commands</b>\n/status — market gate, BTC, armed setups, risk\n"
+_HELP = ("🤖 <b>Commands</b>\nideas — fresh trade ideas from Bybit, any time\n/status — market gate, BTC, armed setups, risk\n"
          "/open — your open trades with live R\n/took HYPE — mark a trade as taken\n"
          "/untook HYPE — undo\n/longs off | on — switch long alerts off/on\n/scan — run a scan now\n"
          "/guard short DOODUSDT grid 0.0016 0.0025 200 5x 263.86 [sl X] [@entry] — check a grid\n"
@@ -164,9 +164,12 @@ def handle(text: str) -> str:
             return "Investment must be a number, e.g. /bot SOL 50"
         from desk import botplan
         return botplan.text(botplan.plan(parts[0], inv))
+    if cmd == "/ideas":
+        from agents import team
+        return team.on_demand()
     if cmd == "/movers":
         from desk import movers
-        return movers.text(movers.board())
+        return movers.text(movers.live())
     if cmd == "/deskstats":
         from desk.agents.store import scorecard_text
         return scorecard_text()

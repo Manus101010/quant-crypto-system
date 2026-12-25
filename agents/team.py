@@ -28,6 +28,19 @@ HUNT_ORDER = ("Undertow", "Tipover", "Tailwind", "Dusk", "Vesper", "Ricochet")  
 # the trade prices are read last, so they are the freshest in the message (as before)
 
 
+last_quiet = ""            # "nothing fits" text of the last run, for an empty message slot
+
+
+def _quiet_text(market: Market, review) -> str:
+    from desk import grid_ideas
+    try:
+        board = market.board()
+    except Exception:                             # noqa: BLE001
+        board = None
+    why = [f"{i.coin} {i.side}: {rs[0]}." for i, rs in review.blocked if i.kind == GRID]
+    return grid_ideas.quiet_text(board, why)
+
+
 def _notice_failure(agent_name: str, exc: Exception, now: dt.datetime) -> None:
     """At most one Telegram notice per agent per day. Never raises."""
     try:
@@ -71,7 +84,23 @@ def compose(header: str = "Today's trades", *, now: dt.datetime | None = None,
     review = sentinel.review(ideas, market)
     log.info("team: %d idea(s), %d approved, %d blocked", len(ideas), len(review.approved),
              len(review.blocked))
+    global last_quiet
+    last_quiet = _quiet_text(market, review)
     return herald.compose(review, market, header)
+
+
+def on_demand(now: dt.datetime | None = None) -> str:
+    """He sent "ideas": a fresh Bybit read, grid agents only, same checks. Coins already
+    sent today are shown again (he asked), but only new ones are recorded and graded."""
+    from desk import grid_ideas
+    market = Market(now)
+    already = market.recent_grids()
+    market.recent_grids = lambda: {}
+    found, _ = hunt_all(market, [a for a in team() if a.kind == GRID])
+    review = Sentinel(ledger=ledger.Ledger()).review(found, market)
+    text, sent = herald.grid_section(review, market)
+    grid_ideas.record([d for d in sent if already.get(d["coin"]) != d["state"]], "ok")
+    return text or _quiet_text(market, review)
 
 
 def _second_opinion():
@@ -122,4 +151,4 @@ def vet_ds4(symbol: str, entry: float, stop: float, regime: str | None,
         return []
 
 
-__all__ = ["compose", "hunt_all", "vet_arms", "vet_ds4", "GRID"]
+__all__ = ["compose", "on_demand", "hunt_all", "vet_arms", "vet_ds4", "GRID"]

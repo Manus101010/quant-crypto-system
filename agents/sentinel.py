@@ -260,11 +260,12 @@ class Sentinel:
     def already_in(self, idea: Idea, book: dict | None, run_refs: set) -> list[str]:
         if book is None:
             return []
+        if idea.kind == GRID:                 # paper signals he never took don't block a grid
+            mine = {t["symbol"] for t in book["open"] if t.get("taken")} | set(book.get("live") or ())
+            return [f"you already have {idea.coin} open"] if idea.symbol in mine else []
         open_coins = {t["symbol"] for t in book["open"] if t.get("id") not in run_refs}
         if idea.symbol in open_coins:
             return [f"{idea.coin} already has an open trade"]
-        if idea.kind == GRID and idea.symbol in {t["symbol"] for t in book.get("armed") or []}:
-            return [f"{idea.coin} already has an armed trigger"]
         return []
 
     def track_record(self, idea: Idea, cards: dict) -> None:

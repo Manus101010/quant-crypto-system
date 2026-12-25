@@ -24,6 +24,9 @@ _APP_URL = "https://quantcore.streamlit.app/scanner"
 
 def _slot_time(tz: str, hhmm: str, now_utc: _dt.datetime) -> _dt.datetime:
     """Most recent occurrence (UTC) of local hh:mm at or before now."""
+    if tz == "Australia/Sydney":                      # his own clock, wherever he is
+        from config import home_tz
+        tz = home_tz(now_utc)
     z = ZoneInfo(tz)
     local_now = now_utc.astimezone(z)
     h, m = map(int, hhmm.split(":"))
@@ -73,10 +76,12 @@ def _fmt(p):
 
 
 def summary(name: str, res: dict, regime_score) -> str:
-    _n = _dt.datetime.now(ZoneInfo("Australia/Sydney"))
+    from config import home_tz
+    _z = home_tz()
+    _n = _dt.datetime.now(ZoneInfo(_z))
     syd = _n.strftime("%a ") + _n.strftime("%-I:%M%p").lower()
     label = {"morning": "Morning scan", "close": "Daily-close scan", "arvo": "Afternoon scan"}.get(name, "Scan")
-    lines = [f"🛰 <b>{label}</b> — {syd} Sydney"]
+    lines = [f"🛰 <b>{label}</b> — {syd} {_z.split('/')[1]}"]
     if res.get("universe_empty"):
         n = res.get("universe_size") or 0
         lines.append("⚠️ <b>Scan saw no market data</b>: "
@@ -338,6 +343,15 @@ def _sections(header: str | None = None) -> tuple:
         return _legacy_sections(header)
 
 
+def _quiet() -> str:
+    """The "nothing fits" line for an empty 3:30pm or 7pm message. "" if it can't be built."""
+    try:
+        from agents import team
+        return team.last_quiet
+    except Exception:                                 # noqa: BLE001
+        return ""
+
+
 def _grid_sent(ideas: list, status: str) -> None:
     try:
         from desk import grid_ideas
@@ -362,7 +376,7 @@ def run_due() -> list[str]:
             # The agent team (agents/team.py): specialists -> Sentinel -> Herald. Grid
             # agents hunt first so the trade prices stay freshest; trades lead the message.
             msg, recs, grid, gideas = _sections()
-            msg = "\n\n".join(x for x in (msg, grid) if x)
+            msg = "\n\n".join(x for x in (msg, grid) if x) or _quiet()
             # Mark the slot first: whatever happens after the send, this slot never
             # sends twice. Only a definite send failure clears it for a retry.
             tdb.set_state(dkey, dslot.isoformat())

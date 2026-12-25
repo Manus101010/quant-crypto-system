@@ -171,6 +171,10 @@ export function analyse(i: Input) {
 }
 const word = (t: { slope: number; lostMid: boolean; sarUp: boolean }) => (t.lostMid || t.slope < -0.3 ? "against" : t.slope > 0.3 && t.sarUp ? "with" : "flat");
 
+// The price he was told would change the view. It only moves when a message goes out, so a
+// 15m close beyond it is always reported instead of quietly being replaced by a new level.
+export const broke = (level: number | null | undefined, side: string, close: number) => level != null && level > 0 && (side === "long" ? close < level : close > level);
+
 // Two reads in a row to escalate, three calm reads to relax: no flip flopping.
 export type Mem = { state: string; pending: string | null; pending_n: number; calm_n: number };
 const rank: Dict = { HEALTHY: 0, WATCH: 1, "ROLLING OVER": 2 };
@@ -187,6 +191,7 @@ export function say(state: string, f: Dict, why: string): string {
   const L = f.side === "long", o: string[] = [];
   o.push(`${f.symbol} ${f.side}: ${state}${why ? ` (${why})` : ""}`);
   o.push(`P&L ${f.pnl >= 0 ? "+" : ""}${f.pnl.toFixed(2)} USDT (${pc(f.pnlPct)}), price ${px(f.price)}${f.giveBackPct >= 10 ? `, ${f.giveBackPct.toFixed(0)}% given back from the peak` : ""}`);
+  if (f.levelBroken) o.push(`The level I gave you is broken: a 15m candle closed ${L ? "below" : "above"} ${px(f.levelBroken)}`);
   const b = f.btc, r = f.rs;
   o.push(`Bitcoin ${px(b.price)}: ${pc(b.ch15)} in 15m, ${pc(b.ch1h)} in 1h. ${{ own: "Barely affecting this trade", bitcoin: "Driving this trade", mixed: "Partly affecting this trade", unknown: "Link not clear yet" }[b.driver as string]}`);
   o.push(`Relative strength ${r.verdict}: on Bitcoin's ${L ? "red" : "green"} candles (${pc(r.btcBad)}) it moved ${pc(r.coinBad)}`);
@@ -202,7 +207,7 @@ export function say(state: string, f: Dict, why: string): string {
   if (f.volume.climax) o.push("Blow off volume candle on the 15m"); else if (f.volume.weakPush) o.push(`Last ${L ? "high" : "low"} came on weaker volume`);
   if (f.candles.length) o.push(`Candles: ${f.candles.join(", ").replaceAll("high", L ? "high" : "low")}`);
   if (f.heat?.below && f.heat?.above) o.push(`Bitcoin liquidations (my estimate): longs near ${px(f.heat.below.price)}, shorts near ${px(f.heat.above.price)}`);
-  o.push(f.broken15 ? `Turn confirmed on the 15m. It needs to get back ${L ? "above" : "below"} ${px(f.lastSwing)} to cancel that` : `What would change my mind: a 15m close ${L ? "below" : "above"} ${px(f.turnLevel)}`);
+  o.push(f.broken15 ? `Turn confirmed on the 15m. It needs to get back ${L ? "above" : "below"} ${px(f.lastSwing)} to cancel that` : f.levelBroken ? `Next level that matters: ${px(f.turnLevel)}` : `What would change my mind: a 15m close ${L ? "below" : "above"} ${px(f.turnLevel)}`);
   return o.join("\n");
 }
 

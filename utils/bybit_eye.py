@@ -134,9 +134,51 @@ def _ai_note(now: dt.datetime) -> str:
     return "\n(Plain wording: Claude isn't available. Your API credit may have run out.)"
 
 
+def live_coins(c=None, now: dt.datetime | None = None) -> set[str]:
+    """Coins Overwatch is watching right now (read in the last 15 minutes)."""
+    c = c or _client()
+    if c is None:
+        return set()
+    now = now or dt.datetime.now(dt.timezone.utc)
+    rows = c.table("overwatch_state").select("symbol,updated_at").order("updated_at", desc=True).limit(20).execute().data or []
+    return {r["symbol"].replace("USDT", "") for r in rows if now - _ts(r["updated_at"]) < dt.timedelta(minutes=15)}
+
+
+def _recent_ideas(hours: int = 12) -> list[dict]:
+    """The grid ideas sent in the last hours, newest first. [] on any trouble."""
+    try:
+        import json
+        from desk import grid_ideas
+        from triggers import db
+        now, out = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), []
+        for e in reversed(grid_ideas.load_index() or []):
+            if now - dt.datetime.fromisoformat(e["t"]) > dt.timedelta(hours=hours):
+                break
+            if raw := db.get_state(f"grid_idea:{e['id']}"):
+                out.append(json.loads(raw))
+        return out
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("recent ideas unavailable: %s", exc)
+        return []
+
+
+def _take_idea(coin: str, side: str) -> str:
+    """If the new bot matches an idea the app sent, mark it taken and quote its plan."""
+    d = next((d for d in _recent_ideas() if d["coin"] == coin and d["mode"] == side), None)
+    if not d:
+        return "This is your own trade, not one of my ideas. I'll watch it just the same."
+    try:
+        import json
+        from triggers import db
+        db.set_state(f"grid_idea:{d['id']}", json.dumps({**d, "taken": True}, default=float))
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("could not mark the idea taken: %s", exc)
+    return f"This is {d.get('agent') or 'my'} idea from today. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
+
+
 def _coin_buttons(c) -> list[str]:
     """Coins he traded last, then the scanner's latest signals, as one tap answers."""
-    picks: list[str] = []
+    picks: list[str] = [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4]
     try:
         for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(6).execute().data or []:
             coin = t["symbol"].replace("USDT", "")
@@ -154,6 +196,9 @@ NAMED = re.compile(r"\s*\$?([A-Za-z0-9]{1,20}?)(?:/?USDT?)?[\s,]+(long|short)\s*
 def answer(text: str, c=None) -> str | None:
     """'CATI long' names the new bot. A pasted Bot ID works too. Anything else: None."""
     t = text.strip()
+    if re.fullmatch(r"/?ideas?\s*[?!.]?", t, re.I):
+        from agents import team
+        return team.on_demand()
     if re.fullmatch(r"\d{15,22}", t):
         from utils.tg_commands import handle
         return handle(f"/addbot {t}")
@@ -170,6 +215,7 @@ def answer(text: str, c=None) -> str | None:
     coin, side = m.group(1).upper(), m.group(2).lower()
     c.table("overwatch_manual").upsert({"open_id": new["id"], "symbol": f"{coin}USDT", "side": side}).execute()
     return (f"🔭 Got it: {coin} {side}. My first read comes within about 5 minutes.\n"
+            f"{_take_idea(coin, side)}\n"
             "Wrong coin? Just send the right one.\n"
             "For liquidation and range warnings too, paste its Bot ID (Bybit, bot Details page).")
 

@@ -231,8 +231,17 @@ def test_r10_already_in_an_open_trade_or_armed(store, monkeypatch):
     monkeypatch.setattr(tdb, "get_triggers", lambda status="active", limit=500: [{"symbol": "XYZ-USD"}])
     rv = review([trade(), trade(coin="AAA", ref=1), grid()])
     assert any("open trade" in r for r in reasons(rv, "ZEC"))
-    assert any("armed" in r for r in reasons(rv, "XYZ"))
-    assert [i.coin for i in rv.approved] == ["AAA"]
+    assert sorted(i.coin for i in rv.approved) == ["AAA", "XYZ"]    # paper triggers don't block a grid
+
+
+def test_r10_grids_blocked_only_by_his_own_open_trades(store, monkeypatch):
+    from triggers import db as tdb
+    from agents import base
+    monkeypatch.setattr(tdb, "get_fired_trades", lambda open_only=False: [
+        {"id": 9, "symbol": "XYZ-USD", "taken": 0, "created_at": "2026-12-24"}])
+    assert [i.coin for i in review([grid()]).approved] == ["XYZ"]      # a paper signal he never took
+    monkeypatch.setattr(base, "_live_coins", lambda: {"XYZ-USD"})
+    assert any("already have" in r for r in reasons(review([grid()]), "XYZ"))
 
 
 def test_r11_one_idea_per_coin_by_priority(store):

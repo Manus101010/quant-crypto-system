@@ -112,6 +112,16 @@ GRID_FEE_PCT = 0.02          # per-side fee % assumed per grid fill (limit order
 
 # ── Automatic scans (run by the cloud monitor at these local times) ──────────
 # (name, IANA timezone, "HH:MM"). "close" = just after the UTC daily candle close.
+# Where he is: every "Australia/Sydney" slot below runs at the same local clock time there.
+TRAVEL = [("2026-12-13", "2027-01-06", "Europe/Dublin")]       # (first day, last day, zone)
+
+
+def home_tz(now=None) -> str:
+    import datetime as _d
+    day = (now or _d.datetime.now(_d.timezone.utc)).strftime("%Y-%m-%d")
+    return next((z for a, b, z in TRAVEL if a <= day < b), "Australia/Sydney")
+
+
 AUTO_SCAN_SCHEDULE = [
     ("morning", "Australia/Sydney", "06:50"),
     ("close",   "UTC",              "00:05"),
