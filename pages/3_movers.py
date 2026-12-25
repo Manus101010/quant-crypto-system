@@ -20,7 +20,7 @@ n = st.slider("Coins per side", 3, 15, movers.TOP_N)
 if st.button("🔎 Scan movers now", type="primary") or "movers_board" in st.session_state:
     if st.session_state.get("movers_n") != n or "movers_board" not in st.session_state:
         with st.spinner("Reading the movers..."):
-            st.session_state["movers_board"] = movers.board(n)
+            st.session_state["movers_board"] = movers.live(n)
             st.session_state["movers_n"] = n
     b = st.session_state["movers_board"]
     st.caption(f"Scanned {b['t']} UTC")

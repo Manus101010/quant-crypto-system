@@ -50,7 +50,8 @@ MAKER_FEE = 0.0002
 TAKER_FEE = 0.00055
 BOARD_TTL_S = 900                      # reuse a board this fresh (failed send retries, MEXC limits)
 _board_cache: dict = {}
-FOOTER = "<i>Your setups, not backtest proven. Every idea is tracked so we learn which ones pay.</i>"
+FOOTER = ("Open one? I spot new bots myself: tap the coin when I ask and Overwatch takes over.\n"
+          "<i>Your style of trade, about break even in testing. Every idea is graded in R.</i>")
 HOW = "Bybit app: Trade > Trading Bots > Futures Grid > Manual, Arithmetic."
 
 
@@ -314,15 +315,10 @@ def idea_text(i: int, d: dict) -> str:
     who = f"{d['agent']} · " if d.get("agent") else ""
     lines = [
         f"{i}. {icon} <b>{who}{d['coin']}: {side} grid</b> (score {d['score']})",
-        f"Range <b>{_p(d['lo'])}</b> to <b>{_p(d['hi'])}</b> · <b>{d['grids']} grids</b>",
-        f"Leverage <b>{d['leverage']}x</b> · Investment <b>${d['investment']:,.0f}</b>",
-        f"Stop loss <b>{_p(d['stop'])}</b> (required: set it in TP/SL)",
-        f"Take profit: close it within {d['max_hold_h']}h, or TP at {_p(d['tp'])}",
+        f"Range <b>{_p(d['lo'])}</b> to <b>{_p(d['hi'])}</b> · <b>{d['grids']} grids</b> · <b>{d['leverage']}x</b> · <b>${d['investment']:,.0f}</b>",
+        f"Stop <b>{_p(d['stop'])}</b> · TP {_p(d['tp'])}, or close within {d['max_hold_h']}h",
         f"Why: {d['why']}.",
     ]
-    if d.get("worst_loss") is not None:
-        liq = f", liquidation about {_p(d['liq'])}, beyond the stop" if d.get("liq") and math.isfinite(d["liq"]) else ""
-        lines.append(f"Worst case at the stop about ${d['worst_loss']:.2f}{liq}")
     lines += [n for n in d.get("_notes", ()) if n]
     return "\n".join(lines)
 
@@ -340,6 +336,22 @@ def render(sel: dict, note: str = "") -> str:
     if note:
         out.append(note)
     out.append(FOOTER)
+    return "\n".join(out)
+
+
+def quiet_text(board: dict | None, reasons=()) -> str:
+    """What to say when a message slot has no idea, so silence never looks like a fault."""
+    if not board or not board.get("rows"):
+        return "🔎 <b>No ideas right now.</b> I couldn't read the market, so check it yourself this time."
+    seen = board.get("seen") or len(board["rows"])
+    out = [f"🔎 <b>No ideas right now.</b> I read {seen} {board.get('venue') or 'MEXC'} coins and none fits your setups."]
+    ran = [r for r in board["rows"] if r["side"] == "gainer" and r["state"] in ("STRETCHED UP", "FADE AGAINST 4H")]
+    for r in sorted(ran, key=lambda r: -r["pct"])[:2]:
+        out.append(f"⏳ Closest: <b>{r['base']}</b> {r['pct']:+.0f}%, " + (
+            "stretched but not rolling over yet." if r["state"] == "STRETCHED UP" else
+            "rolling over on the 1h, but the 4h is still rising."))
+    out += [f"✋ {x}" for x in list(reasons)[:2]]
+    out.append("Send <b>ideas</b> any time and I'll look again.")
     return "\n".join(out)
 
 
@@ -368,7 +380,12 @@ def load_board(now: dt.datetime | None = None) -> tuple[dict, str]:
     Raises on a board failure (callers isolate it)."""
     now = now or _now()
     note = ""
-    from desk import movers
+    from desk import bybit_board, movers
+    try:
+        return bybit_board.board(BOARD_N), ""
+    except Exception as exc:                      # noqa: BLE001
+        log.warning("grid ideas: Bybit feed unavailable, using MEXC (%s)", exc)
+        note = "⚠️ Bybit's feed is down, so these used MEXC prices. Check the levels on Bybit."
     uni = bybit_universe()
     if uni is None:
         note = "⚠️ Bybit coin list missing: check each coin is on Bybit before entering."

@@ -33,3 +33,16 @@ def _offline_team(monkeypatch):
         monkeypatch.setattr(autoscan, "_sections", autoscan._legacy_sections)
     except Exception:                                # noqa: BLE001
         pass
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _home_in_sydney_and_no_bybit_feed(monkeypatch):
+    """Slot tests assume Sydney; the Bybit feed is opt in, so no test reaches the network."""
+    import config
+    from desk import bybit_board
+    monkeypatch.setattr(config, "TRAVEL", [])
+    real = bybit_board.fetch
+    monkeypatch.setattr(bybit_board, "fetch", lambda c=None, **k: real(c, **k) if c is not None else (_ for _ in ()).throw(RuntimeError("no feed in tests")))

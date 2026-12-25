@@ -170,6 +170,16 @@ class SpecialistAgent:
                 "stop_band_pct": (self.min_stop_pct, self.max_stop_pct)}
 
 
+def _live_coins() -> set[str]:
+    """Coins he has open on Bybit right now, as Overwatch sees them. Empty if unknown."""
+    try:
+        from utils.bybit_eye import live_coins
+        return {f"{c}-USD" for c in live_coins()}
+    except Exception as exc:                      # noqa: BLE001
+        log.warning("market: live Bybit coins unavailable (%s)", exc)
+        return set()
+
+
 class Market:
     """Shared context for one run. Everything is fetched lazily and at most once, so six
     agents cost no more exchange calls than the old single pipeline. Overrides exist for
@@ -309,6 +319,7 @@ class Market:
                 open_all = [t for t in tdb.get_fired_trades(open_only=True)
                             if t.get("taken") or _in_period(t, start)]
                 self._book = {"open": open_all, "armed": tdb.get_triggers("active"),
+                              "live": _live_coins(),
                               "n_taken": sum(1 for t in open_all
                                              if t.get("taken") and not is_basket_capped(t))}
             except Exception as exc:              # noqa: BLE001

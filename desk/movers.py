@@ -185,6 +185,16 @@ def top_movers(n: int = TOP_N, min_qv: float = MIN_QV_USD, tickers: dict | None 
     return gainers, losers
 
 
+def live(n: int = TOP_N) -> dict:
+    """Bybit's own movers; MEXC's only if the Bybit feed is down."""
+    try:
+        from desk import bybit_board
+        return bybit_board.board(n, store_prefix="movers")
+    except Exception as exc:              # noqa: BLE001
+        log.warning("movers: Bybit feed unavailable, using MEXC (%s)", exc)
+        return board(n)
+
+
 POOL_MULT = 3      # live: candidates = top POOL_MULT x n by 24h range, plus MEXC's own top n
 
 
@@ -232,8 +242,10 @@ def pct_24h(df) -> float | None:
 
 
 def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None = None,
-          store: bool = True, universe: set | None = None, store_prefix: str = "movers") -> dict:
-    """Classify the top n gainers and losers. candles: {base: 1h DataFrame} for tests."""
+          store: bool = True, universe: set | None = None, store_prefix: str = "movers",
+          at: _dt.datetime | None = None) -> dict:
+    """Classify the top n gainers and losers. candles: {base: 1h DataFrame} when the caller
+    already has them (Bybit feed, tests); at: when those were read."""
     pre = {}
     if candles is None:
         # Live: rank by the TRUE rolling 24h change (see live_pool), not MEXC's day %.
@@ -255,7 +267,7 @@ def board(n: int = TOP_N, *, tickers: dict | None = None, candles: dict | None =
         lo = [r for r in scored if r[1] < 0][:n]
     else:
         g, lo = top_movers(n, tickers=tickers, universe=universe)
-    out = {"t": _dt.datetime.utcnow().isoformat(timespec="minutes"), "rows": []}
+    out = {"t": (at or _dt.datetime.utcnow()).isoformat(timespec="minutes"), "rows": []}
     for side, rows in (("gainer", g), ("loser", lo)):
         for base, pct, qv in rows:
             if candles is not None:
@@ -304,7 +316,7 @@ def text(b: dict) -> str:
         longs_ok, _ = long_gate()
     except Exception:                     # noqa: BLE001
         longs_ok = None
-    lines = ["📊 <b>Today's movers</b> (MEXC perps, 24h, 1h chart read)"]
+    lines = [f"📊 <b>Today's movers</b> ({b.get('venue') or 'MEXC'}, 24h, 1h chart read)"]
     for side, head in (("gainer", "🟢 <b>Top gainers</b> (tested: shorting the day's top gainers lost; they tend to keep rising 1 to 3 days)"),
                        ("loser", "🔴 <b>Top losers</b>")):
         rows = [r for r in b["rows"] if r["side"] == side]
