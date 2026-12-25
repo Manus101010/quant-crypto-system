@@ -9,11 +9,13 @@ async function db(path: string, method = "GET", body?: unknown, prefer = "return
   if (!r.ok) throw new Error(`database HTTP ${r.status} on ${path.split("?")[0]}`);
   return method === "GET" ? await r.json() : null;
 }
-async function pub(path: string, q: Dict, tries = 3): Promise<any[]> {
+// Supabase shares its addresses with other people, so Bybit sometimes says "too many visits":
+// wait a little longer each time and switch between Bybit's two public addresses.
+async function pub(path: string, q: Dict, tries = 4): Promise<any[]> {
   try {
-    const r = await fetch(`https://api.bybit.com/v5/market/${path}?${new URLSearchParams({ category: "linear", ...q })}`, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(`https://${tries % 2 ? "api.bytick.com" : "api.bybit.com"}/v5/market/${path}?${new URLSearchParams({ category: "linear", ...q })}`, { signal: AbortSignal.timeout(8000) });
     const d = await r.json(); if (d.retCode !== 0) throw new Error(`${path} ${d.retCode}: ${d.retMsg}`); return d.result.list;
-  } catch (e) { if (tries <= 1) throw e; await new Promise((k) => setTimeout(k, 700)); return pub(path, q, tries - 1); }
+  } catch (e) { if (tries <= 1) throw e; await new Promise((k) => setTimeout(k, (5 - tries) * 1200 + Math.random() * 600)); return pub(path, q, tries - 1); }
 }
 const bars = async (symbol: string, mins: number, now: number): Promise<Bar[]> => closed((await pub("kline", { symbol, interval: String(mins), limit: "200" })).map((k) => ({ t: +k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[6] })), mins, now);
 const market = async (s: string, now: number): Promise<Market> => { const [m5, m15, h1, h4] = await Promise.all([5, 15, 60, 240].map((m) => bars(s, m, now))); return { m5, m15, h1, h4 }; };

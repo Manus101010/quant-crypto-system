@@ -44,5 +44,5 @@ at once only the newest is asked about.
 | Account reader or Overwatch stops | the scanner says so once, and again when it is back (`health`) |
 | Scanner (GitHub) stops | `bybit-eye` sends messages itself after 5 minutes, if `overwatch_config.backup` is on |
 | Claude, credit or cap | plain wording, with a note once a day |
-| Bybit hiccup | three tries, then reported; old prices are refused |
+| Bybit hiccup or "too many visits" | four tries over two addresses, then reported; old prices are refused |
 | Bybit API key nearly expired | warning at 14 and 3 days |
