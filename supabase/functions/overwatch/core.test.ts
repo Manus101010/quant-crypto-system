@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyse, type Bar, board, broke, closed, exits, span, temper, clusters, type Input, type Market, say, step, structure } from "./core.ts";
+import { analyse, type Bar, board, bouncing, broke, closed, exits, span, temper, clusters, type Input, type Market, say, step, structure } from "./core.ts";
 const NOW = 1_800_000_000;
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
 // path(i) gives the close of 5m bar i (0..N-1); higher timeframes are built from it.
@@ -84,4 +84,12 @@ test("last night's AT long is called what it was", () => {
 test("the bot's own setup is shown, and a missing stop is called out", () => {
   const a = analyse(input(make(rise), "short", { trade: { ...input(flat, "short").trade, grid: { low: 0.045, high: 0.056, profit: 1, open: 1, fills: 9, cells: 88, lev: 7 } } })), t = say("WATCH", a.facts, "");
   assert.match(t, /Grid 0.045 to 0.056, 88 grids, 7x. NO STOP LOSS SET/); assert.ok(!/undefined|NaN/.test(t));
+});
+
+test("a chart based Get out needs a second read and is taken back when its reason goes", () => {
+  const f = { pnlPct: -23.07, hours: 2.1 };
+  assert.deepEqual(exits("ROLLING OVER", f, 0, false), []); assert.equal(exits("ROLLING OVER", f, 0, true).length, 1);
+  assert.equal(exits("WATCH", { pnlPct: -26, hours: 1 }, 0, false).length, 1, "his loss limit never waits");
+  assert.ok(bouncing("short", 0.0510, 0.05155)); assert.ok(!bouncing("short", 0.05154, 0.05155)); assert.ok(bouncing("long", 1.01, 1)); assert.ok(!bouncing("long", 0.99, 1));
+  let m: any = { state: "GET OUT", pending: null, pending_n: 0, calm_n: 0 }; m = step(m, "WATCH", 5); assert.equal(m.state, "GET OUT"); m = step(m, "WATCH", 5); assert.equal(m.state, "WATCH"); assert.ok(m.changed);
 });
