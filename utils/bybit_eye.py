@@ -105,6 +105,10 @@ def _overwatch(r: dict, now: dt.datetime) -> dict:
     head = f"{ICON.get(state, '🟠')} <b>Overwatch · {escape(str(f.get('symbol') or '').replace('USDT', ''))} {escape(str(f.get('side') or ''))} · {escape(state.capitalize())}</b>"
     body = ai["text"] if ai else r["text"].split("\n", 1)[-1]
     body += note
+    if f.get("price") and r.get("created_at"):          # at 15x a minute old number can look wrong
+        from zoneinfo import ZoneInfo
+        from config import home_tz
+        head += f"\n<i>Read at {_ts(r['created_at']).astimezone(ZoneInfo(home_tz(now))):%H:%M:%S}, price {f['price']:g}</i>"
     out = {"message": f"{head}\n{escape(body, quote=False)}"}
     return {**out, "ai_text": ai["text"], "ai_verdict": ai["verdict"], "ai_cost": ai["cost"]} if ai and "cost" in ai else out
 

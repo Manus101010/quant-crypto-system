@@ -180,9 +180,13 @@ export type Mem = { state: string; pending: string | null; pending_n: number; ca
 const rank: Dict = { HEALTHY: 0, WATCH: 1, "ROLLING OVER": 2, "GET OUT": 3 };
 export const MAX_LOSS = 25;                       // his own rule: a trade may lose at most 25%
 // Reasons to be out that don't depend on guessing where price goes next.
-export function exits(raw: string, f: Dict, breaks: number): string[] {
+// Past his loss limit counts at once. Anything read off the chart needs two reads in a row, and
+// doesn't count while price is already moving back his way (26 Dec: called at the very top).
+export const bouncing = (side: string, mark: number, close: number) => (side === "short" ? mark < close * 0.997 : mark > close * 1.003);
+export function exits(raw: string, f: Dict, breaks: number, confirmed = true): string[] {
   const loss = -f.pnlPct, o: string[] = [];
   if (loss >= MAX_LOSS) o.push(`you are down ${loss.toFixed(1)}%, past your own ${MAX_LOSS}% limit`);
+  if (!confirmed) return o;
   if (breaks >= 2 && loss >= 5) o.push(`${breaks} of the levels I gave you have broken`);
   if (raw === "ROLLING OVER" && loss >= 10) o.push("the turn against you is confirmed on the 15m and you are losing");
   if (f.hours >= 3 && loss >= 10) o.push(`it has been open ${span(f.hours)}, longer than your 1 to 3 hour trades, and it is losing`);
@@ -194,6 +198,8 @@ export const temper = (raw: string, pnlPct: number, why: string[]) => (why.lengt
 export function step(m: Mem, raw: string, score: number): Mem & { changed: boolean } {
   if (raw === "GET OUT") return { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: m.state !== raw };
   if (rank[raw] > rank[m.state]) { const n = m.pending === raw || (m.pending && rank[m.pending] > rank[m.state]) ? m.pending_n + 1 : 1; return n >= 2 ? { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: true } : { ...m, pending: raw, pending_n: n, calm_n: 0, changed: false }; }
+  // A Get out whose reason is gone is taken back after two reads, not left hanging.
+  if (m.state === "GET OUT") { const n = m.calm_n + 1; return n >= 2 ? { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: true } : { ...m, pending: null, pending_n: 0, calm_n: n, changed: false }; }
   const calmer = rank[raw] < rank[m.state] && (raw !== "HEALTHY" || score <= 3), n = calmer ? m.calm_n + 1 : 0;
   return n >= 3 ? { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: true } : { ...m, pending: null, pending_n: 0, calm_n: n, changed: false };
 }
