@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { assertReadOnly, call, evaluate, findNew, fundingCostPerHour, sign, snapshot } from "./core.ts";
+import { assertReadOnly, call, evaluate, findNew, fundingCostPerHour, guard, purses, sign, snapshot } from "./core.ts";
 const never = (async () => { throw new Error("network used"); }) as any;
 test("signature matches HMAC SHA256", async () => assert.equal(await sign("s", "abc"), createHmac("sha256", "s").update("abc").digest("hex")));
 test("trading and transfer paths are refused before any request", async () => {
@@ -64,4 +64,20 @@ test("asks for the coin, reminds once, and warns before the key runs out", () =>
   assert.deepEqual(evaluate([], now, { fresh, key_days_left: 89 }).map((a) => a.key), ["new:open:1"]);
   assert.equal(evaluate([], now, { fresh: { ...fresh, opened: fresh.opened - 1000 } }).length, 2);
   assert.deepEqual(evaluate([], now, { key_days_left: 14 }).map((a) => a.key), ["apikey:14"]);
+});
+
+test("money guard: an unnamed bot is watched from its first minute", () => {
+  const f = (eq: number) => purses([], { id: "open:1", invested: 100, equity: eq }, null);
+  const two = (p: any, x: any) => guard(guard(p, x).purse, x);
+  assert.equal(guard({}, f(60)).alerts.length, 0, "one odd reading is ignored");
+  let g = two({}, f(99)); assert.equal(g.alerts.length, 0);
+  g = two(g.purse, f(108)); assert.equal(g.alerts.length, 0);
+  g = two(g.purse, f(103)); assert.deepEqual(g.alerts.map((a) => a.key), ["gave:open:1"]);
+  g = two(g.purse, f(97)); assert.match(g.alerts.find((a) => a.key.startsWith("flip"))!.text, /was up 8.0% and is now losing/);
+  g = two(g.purse, f(88)); assert.match(g.alerts.find((a) => a.key === "loss:open:1:10")!.text, /haven't named yet is down 12.0%/);
+  g = two(g.purse, f(73)); const loud = g.alerts.filter((a) => a.key.startsWith("loss") && !a.silent); assert.equal(loud.length, 1); assert.match(loud[0].text, /^GET OUT.*down 27.0%.*25% limit/);
+  g = two(g.purse, f(90)); assert.ok(g.alerts.some((a) => a.key === "loss:open:1:25"), "stays marked, so hovering never repeats it");
+  assert.deepEqual(guard(g.purse, []).purse, {});
+  assert.equal(purses([], { id: "x", invested: null, equity: 5 }, null).length, 0);
+  assert.match(purses([], { id: "x", invested: 10, equity: 5 }, { symbol: "ATUSDT", side: "long" })[0].name, /Your AT long bot/);
 });

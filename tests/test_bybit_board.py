@@ -90,11 +90,24 @@ def test_naming_a_bot_links_it_to_the_idea(monkeypatch):
     monkeypatch.setattr(db, "get_state", s.get)
     monkeypatch.setattr(db, "set_state", s.__setitem__)
     from tests.test_bybit_eye import C
-    c = C(bybit_state=[{"id": 1, "snapshot": {"fresh": {"id": "open:1"}}}])
+    fresh = {"id": "open:1", "opened": dt.datetime.now(dt.timezone.utc).timestamp()}
+    c = C(bybit_state=[{"id": 1, "snapshot": {"fresh": fresh}}])
     assert be._coin_buttons(c)[0] == "ZIL short"
     r = be.answer("ZIL short", c)
-    assert "Undertow idea" in r and "0.0011087" in r and json.loads(s["grid_idea:a:ZIL"])["taken"] is True
+    assert "Undertow's idea" in r and "0.0011087" in r and json.loads(s["grid_idea:a:ZIL"])["taken"] is True
+    assert "in under a minute" in r and "run_overwatch" in c.calls and "stop loss" in r
     assert "your own trade" in be.answer("CATI long", c)
+    fresh["opened"] += 4.4 * 3600                        # opened hours after the idea: its plan no longer counts
+    s["grid_idea:a:ZIL"] = json.dumps({**d, "entry": 0.001014})
+    r = be.answer("ZIL short", c)
+    assert "out of date" in r and "Its plan" not in r and "taken" not in json.loads(s["grid_idea:a:ZIL"])
+
+
+def test_buttons_put_the_coin_he_just_traded_first(monkeypatch):
+    from tests.test_bybit_eye import C
+    monkeypatch.setattr(be, "_recent_ideas", lambda hours=12: [{"coin": x, "mode": "long"} for x in ("PLAYSOUT", "ALGO", "AT")])
+    c = C(overwatch_state=[{"symbol": "ATUSDT", "side": "long", "updated_at": "x"}])
+    assert be._coin_buttons(c) == ["AT long", "AT short", "PLAYSOUT long", "ALGO long"]
 
 
 def test_ideas_command(monkeypatch):

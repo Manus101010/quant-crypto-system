@@ -1,6 +1,6 @@
 // Every 5 minutes (pg_cron): read each open trade, vote, log, and queue a message when due.
 // Uses only Bybit's public market data plus the snapshot bybit-eye already saved.
-import { analyse, board, broke, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
+import { analyse, board, broke, exits, temper, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 type Dict = Record<string, any>;
 const key = env("SUPABASE_SERVICE_ROLE_KEY"), H = { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
@@ -55,23 +55,27 @@ Deno.serve(async (req) => {
   const now = Date.now() / 1000, done: Dict[] = [];
   try {
     const [[acct], [cfg]] = await Promise.all([db("bybit_state?id=eq.1&select=snapshot,updated_at,error"), db("overwatch_config?id=eq.1")]);
+    if (acct?.snapshot?.fresh) acct.snapshot.manual = (await db(`overwatch_manual?open_id=eq.${encodeURIComponent(acct.snapshot.fresh.id)}`))[0] ?? null;   // named a second ago counts
     const fresh = acct && !acct.error && now - Date.parse(acct.updated_at) / 1000 < 600, open = fresh ? trades(acct.snapshot) : [];
     if (open.length) {
       const [btc, btcOi] = await Promise.all([market("BTCUSDT", now), oi("BTCUSDT")]);
       for (const t of open.slice(0, 5)) try {
-        const [coin, coinOi, share, tape, [mem]] = await Promise.all([market(t.symbol, now), oi(t.symbol), series("account-ratio", { symbol: t.symbol, period: "5min", limit: "50" }, (x) => +x.buyRatio), pub("recent-trade", { symbol: t.symbol, limit: "1000" }), db(`overwatch_state?trade_id=eq.${encodeURIComponent(t.id)}`)]);
+        const [coin, coinOi, share, tape, [mem]] = await Promise.all([market(t.symbol, now), oi(t.symbol), series("account-ratio", { symbol: t.symbol, period: "5min", limit: "50" }, (x) => +x.buyRatio), pub("recent-trade", { symbol: t.symbol, limit: "1000" }), db(`overwatch_state?trade_id=eq.${encodeURIComponent(t.id)}&symbol=eq.${t.symbol}&side=eq.${t.side}`)]);
         if (now - (coin.m5.at(-1)?.t ?? 0) > 1200) throw new Error("price data is old");
         if (!t.mark) t.mark = coin.m5.at(-1)!.c;
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);
         const input: Input = { trade: t, coin, btc, oi: coinOi, btcOi, longShare: share, taker: tape.length ? { buy: side("Buy"), sell: side("Sell"), mins: Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000) } : null, peakPnl: +(mem?.peak_pnl ?? 0), now };
-        const a = analyse(input), prev: Mem = mem ?? { state: "HEALTHY", pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, a.raw, a.score);
-        const lost = broke(mem?.level == null ? null : +mem.level, t.side, coin.m15.at(-1)!.c);
-        if (lost) { (a.facts as Dict).levelBroken = +mem.level; if (next.state === "HEALTHY") Object.assign(next, { state: "WATCH", pending: null, pending_n: 0, calm_n: 0, changed: true }); }
+        const a = analyse(input), f = a.facts as Dict, lost = broke(mem?.level == null ? null : +mem.level, t.side, coin.m15.at(-1)!.c);
+        const breaks = +(mem?.breaks ?? 0) + (lost && t.pnl < 0 ? 1 : 0), reasons = exits(a.raw, f, breaks), verdict = temper(a.raw, t.pnlPct, reasons);
+        if (reasons.length) f.exitReasons = reasons;
+        // First look: say what it is now. Waiting for a second read is only for later changes.
+        const prev: Mem = mem ?? { state: verdict, pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, verdict, a.score);
+        if (lost) { f.levelBroken = +mem.level; if (next.state === "HEALTHY") Object.assign(next, { state: "WATCH", pending: null, pending_n: 0, calm_n: 0, changed: true }); }
         const age = (k: string) => (mem?.[k] ? now - Date.parse(mem[k]) / 1000 : Infinity);
         const jolt = a.facts.btc.shock && age("last_shock_at") > 2700;
-        const why = !mem ? "first look" : lost ? "my level broke" : next.changed ? `was ${prev.state.toLowerCase()}` : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= 1740 ? "30 minute update" : "";
+        const why = !mem ? "first look" : lost ? "my level broke" : next.changed ? `was ${prev.state.toLowerCase()}` : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= (next.state === "GET OUT" ? 840 : 1740) ? (next.state === "GET OUT" ? "still open" : "30 minute update") : "";
         const iso = new Date(now * 1000).toISOString(), text = say(next.state, a.facts, why);
-        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, level: why || mem?.level == null ? a.facts.turnLevel : mem.level, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
+        await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, breaks, level: why || mem?.level == null ? a.facts.turnLevel : mem.level, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
         await db("overwatch_log", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, at: iso, price: t.mark, state: next.state, raw: a.raw, score: a.score, votes: a.votes, facts: a.facts, sent: why || null });
         if (why && cfg?.live) await db("bybit_alerts", "POST", { key: `ow:${t.id}`, text, kind: next.changed || lost || jolt || !mem ? "ow_change" : "ow_update", facts: { state: next.state, why, score: a.score, votes: a.votes, ...a.facts } });
         done.push({ symbol: t.symbol, state: next.state, raw: a.raw, score: a.score, why });

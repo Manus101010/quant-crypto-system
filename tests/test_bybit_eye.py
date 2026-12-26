@@ -41,6 +41,7 @@ class Q:
 
 class C:
     def __init__(self, **t): self.t = t
+    def rpc(self, *a): self.calls = getattr(self, "calls", []) + [a[0]]; return Q([])
     def table(self, n): return Q(self.t.setdefault(n, []))
 
 

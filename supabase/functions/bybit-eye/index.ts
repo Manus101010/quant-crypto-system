@@ -1,7 +1,7 @@
 // Runs every minute from pg_cron. Saves a read only snapshot and queues new alerts
 // in bybit_alerts, which the scanner's monitor sends to its Telegram chat.
 // Secrets: BYBIT_API_KEY, BYBIT_API_SECRET.
-import { type Alert, evaluate, snapshot } from "./core.ts";
+import { type Alert, evaluate, guard, purses, snapshot } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 
 async function db(path: string, method = "GET", body?: unknown) {
@@ -44,14 +44,15 @@ Deno.serve(async (req) => {
   if (!(await allowed(req.headers.get("x-watch-secret") ?? ""))) return new Response("no", { status: 401 });
   const now = new Date();
   try {
-    const [state] = await db("bybit_state?id=eq.1&select=active_alerts,error_since");
+    const [state] = await db("bybit_state?id=eq.1&select=active_alerts,error_since,purse");
     const prev = new Set<string>(state?.active_alerts ?? []);
-    let snap = null, error: string | null = null, errorSince: string | null = null, alerts: Alert[];
+    let purse = state?.purse ?? {}, snap = null, error: string | null = null, errorSince: string | null = null, alerts: Alert[];
     try {
       snap = await snapshot(await db("bybit_watch?active=eq.true"), env("BYBIT_API_KEY"), env("BYBIT_API_SECRET"));
       const answered = snap.fresh ? await db(`overwatch_manual?open_id=eq.${encodeURIComponent(snap.fresh.id)}`) : [];
       snap.manual = answered[0] ?? null;
       alerts = evaluate(snap.bots, now, answered.length ? { ...snap, fresh: null } : snap);
+      const g = guard(purse, purses(snap.bots, snap.fresh, snap.manual)); purse = g.purse; alerts.push(...g.alerts);
     } catch (e) {
       error = (e as Error).message;
       errorSince = state?.error_since ?? now.toISOString();
@@ -62,12 +63,12 @@ Deno.serve(async (req) => {
     const active = error ? new Set(prev) : new Set<string>();
     for (const a of alerts) {
       // New alert: queue it for the scanner chat (or mark it delivered if sent from here).
-      if (!prev.has(a.key)) await db("bybit_alerts", "POST", { key: a.key, text: a.text, kind: a.kind ?? null, facts: a.facts ?? null });
+      if (!prev.has(a.key) && !a.silent) await db("bybit_alerts", "POST", { key: a.key, text: a.text, kind: a.kind ?? null, facts: a.facts ?? null });
       active.add(a.key);
     }
     await backup(now);
     for (const b of snap?.bots ?? []) if (b.closed) await db(`bybit_watch?bot_id=eq.${encodeURIComponent(b.bot_id)}`, "PATCH", { active: false });
-    await db("bybit_state?id=eq.1", "PATCH", { ...(snap ? { snapshot: snap } : {}), error, error_since: errorSince, active_alerts: [...active], updated_at: now.toISOString() });
+    await db("bybit_state?id=eq.1", "PATCH", { ...(snap ? { snapshot: snap } : {}), error, error_since: errorSince, active_alerts: [...active], purse, updated_at: now.toISOString() });
     return Response.json({ ok: !error });
   } catch (_) { return Response.json({ ok: false }, { status: 500 }); }
 });

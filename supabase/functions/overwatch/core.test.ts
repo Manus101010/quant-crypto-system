@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyse, type Bar, board, broke, closed, clusters, type Input, type Market, say, step, structure } from "./core.ts";
+import { analyse, type Bar, board, broke, closed, exits, span, temper, clusters, type Input, type Market, say, step, structure } from "./core.ts";
 const NOW = 1_800_000_000;
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
 // path(i) gives the close of 5m bar i (0..N-1); higher timeframes are built from it.
@@ -70,4 +70,13 @@ test("a 15m close past the level he was given is called out, for both sides", ()
   assert.ok(broke(0.05999, "short", 0.0626)); assert.ok(!broke(0.05999, "short", 0.0599)); assert.ok(broke(0.05, "long", 0.049)); assert.ok(!broke(null, "long", 1)); assert.ok(!broke(0.05, "long", 0.051));
   const a = analyse(input(make(rise), "short")), t = say("WATCH", { ...a.facts, levelBroken: 0.05999 }, "my level broke");
   assert.match(t, /The level I gave you is broken: a 15m candle closed above 0.05999/); assert.ok(!/change my mind/.test(t));
+});
+
+test("last night's AT long is called what it was", () => {
+  const f = { pnlPct: -32.84, hours: 5.1 }, why = exits("WATCH", f, 0);
+  assert.equal(temper("HEALTHY", f.pnlPct, why), "GET OUT"); assert.match(why[0], /32.8%, past your own 25% limit/); assert.match(why[1], /5h 6m/);
+  assert.equal(temper("HEALTHY", -12, exits("HEALTHY", { pnlPct: -12, hours: 1 }, 0)), "WATCH"); assert.equal(temper("HEALTHY", 8, []), "HEALTHY");
+  assert.deepEqual(exits("WATCH", { pnlPct: -6, hours: 1 }, 2), ["2 of the levels I gave you have broken"]); assert.deepEqual(exits("ROLLING OVER", { pnlPct: 4, hours: 9 }, 5), []);
+  const m = step({ state: "WATCH", pending: null, pending_n: 0, calm_n: 0 }, "GET OUT", 4); assert.equal(m.state, "GET OUT"); assert.ok(m.changed);
+  const a = analyse(input(make(rise), "short")), t = say("GET OUT", { ...a.facts, exitReasons: why }, "first look"); assert.match(t, /My view: close it/); assert.ok(!/[–—]|undefined|NaN/.test(t)); assert.equal(span(0.5), "30m");
 });

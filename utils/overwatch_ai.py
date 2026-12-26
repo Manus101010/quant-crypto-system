@@ -26,7 +26,7 @@ experienced discretionary trader. You get the numbers your helpers measured and 
 their votes produced. Weigh them up and write what matters now.
 
 Reply in exactly this form:
-VERDICT: HEALTHY, WATCH or ROLLING OVER
+VERDICT: HEALTHY, WATCH, ROLLING OVER or GET OUT
 <the message>
 
 The message: at most 90 words, plain English, short sentences. Start with the P&L, then the
@@ -37,7 +37,10 @@ instructions. No dashes, no markdown, no emojis, no generic risk warnings, no pr
 A first replay found
 these states did NOT predict the next 3 hours, so describe what is happening and never say a
 turn or drop is likely. What did hold up: overheated coins make bigger swings both ways.
-Give your view of the trade but don't order him to open or close it. The liquidation
+He asked you to be blunt, because he holds on to losers. When `exitReasons` is there, answer
+GET OUT, say in the first sentence that you would close it and give those reasons, and don't
+soften it with hopeful signs. Without `exitReasons` never answer GET OUT. A trade that is
+losing 10% or more is never HEALTHY. You can't close trades; he decides. The liquidation
 clusters are our own rough estimate: call them that if you mention them. `side` is his
 position. `stretch` says whether the
 coin is overheated (`hot` 0 to 2) and whether he got in late (`late`); a late or overheated
@@ -115,7 +118,7 @@ def write(kind: str, facts: dict, rule_text: str, client=None) -> dict | None:
         cost = (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6
         _add(cost - worst)
         raw = "".join(getattr(b, "text", "") for b in r.content if getattr(b, "type", "") == "text").strip()
-        m = re.match(r"VERDICT:\s*(HEALTHY|WATCH|ROLLING OVER)\s*\n+(.+)", raw, re.S)
+        m = re.match(r"VERDICT:\s*(HEALTHY|WATCH|ROLLING OVER|GET OUT)\s*\n+(.+)", raw, re.S)
         if not m or getattr(r, "stop_reason", "") == "max_tokens":
             log.warning("overwatch: AI reply not in the agreed form (stop %s, %s tokens)",
                         getattr(r, "stop_reason", ""), r.usage.output_tokens)
@@ -127,6 +130,9 @@ def write(kind: str, facts: dict, rule_text: str, client=None) -> dict | None:
             return None
         if facts.get("levelBroken") and m.group(1) == "HEALTHY":
             log.warning("overwatch: AI called a broken level healthy")
+            return None
+        if bool(facts.get("exitReasons")) != (m.group(1) == "GET OUT"):
+            log.warning("overwatch: AI and the exit rules disagree (%s)", m.group(1))
             return None
         return {"text": text, "verdict": m.group(1), "cost": round(cost, 6)}
     except Exception as exc:                            # noqa: BLE001 (backup wording takes over)
