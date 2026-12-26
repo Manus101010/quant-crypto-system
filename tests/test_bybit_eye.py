@@ -112,3 +112,23 @@ def test_listen_relays_alerts_between_polls(monkeypatch):
     monkeypatch.setattr(be, "relay", relay)
     tg.listen(900)
     assert len(ticks) == 45 and max(waits) == 20
+
+
+def test_pasted_bot_id_shows_the_whole_setup_and_starts_a_read(monkeypatch):
+    from triggers import db
+    from utils import tg_commands
+    s, out = {}, []
+    monkeypatch.setattr(db, "get_state", s.get)
+    monkeypatch.setattr(db, "set_state", s.__setitem__)
+    monkeypatch.setattr(tg_commands, "handle", lambda t: out.append(t) or "ok")
+    assert "Got the Bot ID" in be.answer("652095702951831222") and out == ["/addbot 652095702951831222"]
+    d = {"min_price": "0.045", "max_price": "0.056", "cell_number": 88, "leverage": "7", "total_investment": "185.6198", "pnl_per": "0.1498",
+         "stop_loss_price": "", "take_profit_price": "0", "stop_loss_per": "", "trailing_stop_per": ""}
+    c, sent = C(bybit_state=[{"id": 1, "snapshot": {"bots": []}}]), []
+    be._await_bot(c, sent.append)
+    assert sent == [] and s[be.AWAIT]                                # not in yet: keep waiting
+    c.t["bybit_state"][0]["snapshot"]["bots"] = [{"bot_id": "652095702951831222", "symbol": "ATUSDT", "side": "short", "mark": 0.0505, "liq": 0.0585, "detail": d}]
+    be._await_bot(c, sent.append)
+    assert "0.045 to 0.056" in sent[0] and "88 grids" in sent[0] and "7x" in sent[0] and "No stop loss is set" in sent[0] and "15.8% away" in sent[0]
+    assert "run_overwatch" in c.calls and not s[be.AWAIT]
+    assert "No stop" not in be.bot_setup({"symbol": "ATUSDT", "side": "short", "detail": {**d, "stop_loss_price": "0.057"}})

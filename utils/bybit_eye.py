@@ -206,8 +206,11 @@ def answer(text: str, c=None) -> str | None:
         from agents import team
         return team.on_demand()
     if re.fullmatch(r"\d{15,22}", t):
+        from triggers import db
         from utils.tg_commands import handle
-        return handle(f"/addbot {t}")
+        handle(f"/addbot {t}")
+        db.set_state(AWAIT, t)
+        return "🔭 Got the Bot ID. Reading its full setup from Bybit now, about a minute."
     m = NAMED.match(t)
     if not m or m.group(1).upper() in {"HOW", "GO", "GOING", "SO", "TOO", "AS", "VERY", "STILL", "NO", "NOT", "HERE", "IT", "THIS", "WAS", "IS"}:
         return None
@@ -230,7 +233,51 @@ def answer(text: str, c=None) -> str | None:
             f"{_take_idea(coin, side, new.get('opened'))}\n"
             "Is a stop loss set on the bot in Bybit? It's the only thing that works while you sleep: I can't close trades.\n"
             "Wrong coin? Just send the right one.\n"
-            "For liquidation and range warnings too, paste its Bot ID (Bybit, bot Details page).")
+            "I can't see its range, grids, leverage or stop this way. Paste its Bot ID (Bybit, bot Details page) and I can.")
+
+
+AWAIT = "overwatch:await_bot"
+
+
+def bot_setup(b: dict) -> str:
+    """Everything Bybit says about one bot, so he can see I have the whole picture."""
+    d, n = b.get("detail") or {}, lambda k: float((b.get("detail") or {}).get(k) or 0)
+    coin, side = escape(str(b.get("symbol") or "").replace("USDT", "")), escape(str(b.get("side") or ""))
+    mark, liq, stop, tp = float(b.get("mark") or 0), float(b.get("liq") or 0), n("stop_loss_price"), n("take_profit_price")
+    out = [f"🔭 <b>I can see the whole trade: {coin} {side}</b>",
+           f"Range {n('min_price'):g} to {n('max_price'):g} · {int(n('cell_number'))} grids · {n('leverage'):g}x · {n('total_investment'):.2f} USDT",
+           f"Price {mark:g} · P&L {100 * n('pnl_per'):+.2f}%"]
+    trail, pct = n("trailing_stop_per"), n("stop_loss_per")
+    has = [f"stop {stop:g}"] if stop else [f"stop at {100 * pct:g}% loss"] if pct else []
+    has += [f"trailing stop {100 * trail:g}%"] if trail else []
+    has += [f"take profit {tp:g}"] if tp else []
+    out.append(("Set in Bybit: " + ", ".join(has)) if has else "")
+    if not (stop or pct or trail):
+        out.append("⚠️ <b>No stop loss is set on this bot.</b> Add one in Bybit: I can't close it for you.")
+    if liq and mark:
+        out.append(f"Liquidation {liq:g}, {abs(liq / mark - 1) * 100:.1f}% away")
+    out.append("My first read of the chart is next.")
+    return "\n".join(x for x in out if x)
+
+
+def _await_bot(c, send) -> None:
+    """After he pastes a Bot ID: show its setup and start the first read as soon as it is in."""
+    from triggers import db
+    want = db.get_state(AWAIT)
+    if not want:
+        return
+    rows = c.table("bybit_state").select("snapshot").eq("id", 1).execute().data
+    b = next((b for b in ((rows or [{}])[0].get("snapshot") or {}).get("bots") or [] if str(b.get("bot_id")) == want), None)
+    if b is None:
+        return
+    db.set_state(AWAIT, "")
+    if b.get("error"):
+        send(f"⚠️ Bybit won't show me that bot: {escape(str(b['error']))}. Check the Bot ID and paste it again.")
+    elif b.get("closed"):
+        send("That bot has already closed, so there is nothing to watch.")
+    else:
+        send(bot_setup(b))
+        c.rpc("run_overwatch", {}).execute()
 
 
 def health(c=None, now: dt.datetime | None = None) -> str | None:
@@ -283,6 +330,10 @@ def relay() -> int:
                 telegram.send_message(msg)
         except Exception as exc:                        # noqa: BLE001 (alerts still go out)
             log.warning("overwatch health check failed: %s", exc)
+    try:
+        _await_bot(c, telegram.send_message)
+    except Exception as exc:                            # noqa: BLE001 (alerts still go out)
+        log.warning("bot setup message failed: %s", exc)
     return send_alerts(telegram.send_message, c)
 
 

@@ -58,33 +58,43 @@ export type Alert = { key: string; text: string; kind?: string; facts?: Dict; si
 // he had not named yet lost a third of its money overnight and nothing was said).
 export const MAX_LOSS = 25;                       // his own rule: a trade may lose at most 25%
 const STEPS = [10, 15, 20, 25, 35, 45, 55, 65, 75, 85];
-export type Purse = Record<string, { peak: number; worst: number; last: number }>;
+export type Purse = Record<string, { peak: number; worst: number; last: number; name?: string; gave?: boolean; flip?: boolean; gone?: number }>;
 export function purses(bots: Dict[], fresh: Dict | null, manual: Dict | null): { id: string; name: string; pct: number }[] {
   const out = bots.filter((b) => !b.closed && !b.error && b.detail?.pnl_per != null).map((b) => ({ id: `grid:${b.bot_id}`, name: `Your ${String(b.symbol).replace("USDT", "")} ${b.side} bot`, pct: 100 * Number(b.detail.pnl_per) }));
   if (fresh?.invested) out.push({ id: String(fresh.id), name: manual ? `Your ${String(manual.symbol).replace("USDT", "")} ${manual.side} bot` : "The new bot you haven't named yet", pct: 100 * (fresh.equity / fresh.invested - 1) });
   return out.filter((p) => Number.isFinite(p.pct));
 }
-export function guard(prev: Purse, now: { id: string; name: string; pct: number }[]): { alerts: Alert[]; purse: Purse } {
+// readable: did Bybit answer this minute? known: when the bots we have a Bot ID for were opened.
+export function guard(prev: Purse, now: { id: string; name: string; pct: number }[], readable = true, known: number[] = []): { alerts: Alert[]; purse: Purse } {
   const alerts: Alert[] = [], purse: Purse = {};
   for (const p of now) {
     const was = prev[p.id] ?? { peak: 0, worst: 0, last: 0 };
     // Two minutes in a row, so one odd reading while money moves can't raise a false alarm.
-    const m = purse[p.id] = { peak: Math.max(was.peak, Math.min(was.last, p.pct)), worst: Math.min(was.worst, Math.max(was.last, p.pct)), last: p.pct };
+    const m = purse[p.id] = { peak: Math.max(was.peak, Math.min(was.last, p.pct)), worst: Math.min(was.worst, Math.max(was.last, p.pct)), last: p.pct, name: p.name, gave: was.gave, flip: was.flip };
     const hit = STEPS.filter((s) => m.worst <= -s), top = hit.at(-1);
     for (const s of hit) alerts.push({ key: `loss:${p.id}:${s}`, kind: "guard", silent: s !== top, text: s >= MAX_LOSS
       ? `GET OUT: ${p.name} is down ${Math.abs(p.pct).toFixed(1)}%. That is past your own ${MAX_LOSS}% limit. My view: close it. I can't close it for you`
       : `${p.name} is down ${Math.abs(p.pct).toFixed(1)}%. Your limit is ${MAX_LOSS}%` });
-    if (m.peak >= 5 && p.pct <= m.peak / 2 && p.pct > 0) alerts.push({ key: `gave:${p.id}`, kind: "guard", text: `${p.name} has given back half its profit: it was up ${m.peak.toFixed(1)}%, now ${p.pct.toFixed(1)}%` });
-    if (m.peak >= 5 && p.pct <= 0) alerts.push({ key: `flip:${p.id}`, kind: "guard", text: `${p.name} was up ${m.peak.toFixed(1)}% and is now losing (${p.pct.toFixed(1)}%)` });
+    if (m.peak >= 5 && p.pct <= 0) m.flip = true; else if (m.peak >= 5 && p.pct <= m.peak / 2) m.gave = true;   // said once per bot, never again
+    if (m.gave) alerts.push({ key: `gave:${p.id}`, kind: "guard", text: `${p.name} has given back half its profit: it was up ${m.peak.toFixed(1)}%, now ${p.pct.toFixed(1)}%` });
+    if (m.flip) alerts.push({ key: `flip:${p.id}`, kind: "guard", text: `${p.name} was up ${m.peak.toFixed(1)}% and is now losing (${p.pct.toFixed(1)}%)` });
+  }
+  // A bot he named by coin has no "closed" signal of its own: its money simply leaves.
+  for (const [id, m] of Object.entries(prev)) if (!purse[id]) {
+    if (!readable) { purse[id] = m; continue; }
+    if (id.startsWith("grid:") || known.some((t) => Math.abs(t - Number(id.split(":")[1])) < 90)) continue;
+    if (!m.gone) { purse[id] = { ...m, gone: 1 }; continue; }
+    alerts.push({ key: `gone:${id}`, kind: "guard", text: `${m.name ?? "Your bot"} has closed. I last saw it at ${m.last >= 0 ? "+" : ""}${m.last.toFixed(1)}%. I have stopped watching it` });
   }
   return { alerts, purse };
 }
+const ASK = "Best: in Bybit open the bot, tap Details, copy the Bot ID and paste it here. That shows me the coin, side, range, grids, leverage, stop and liquidation. In a hurry? Tap the coin below";
 export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
   const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
   if (n) {
     const amt = n.invested ? `${Number(n.invested).toFixed(2)} USDT` : `about ${Number(n.equity).toFixed(0)} USDT`;
-    out.push({ key: `new:${n.id}`, kind: "ask_coin", facts: n, text: `New grid bot spotted (${amt}). Which coin and side? Tap below, or type it like: CATI long` });
-    if (n.opened && now.getTime() / 1000 - n.opened > 900) out.push({ key: `new2:${n.id}`, kind: "ask_coin", facts: n, text: `I still can't watch your new bot (${amt}). Tell me the coin and side, like: CATI long` });
+    out.push({ key: `new:${n.id}`, kind: "ask_coin", facts: n, text: `New grid bot spotted (${amt}). ${ASK}` });
+    if (n.opened && now.getTime() / 1000 - n.opened > 900) out.push({ key: `new2:${n.id}`, kind: "ask_coin", facts: n, text: `I still can't watch your new bot (${amt}). ${ASK}` });
   }
   for (const d of [14, 3]) if (days != null && Number(days) <= d) out.push({ key: `apikey:${d}`, text: `Your Bybit API key for me runs out in ${days} days. After that I can't see your trades. Ask Claude to walk you through a new one` });
   for (const b of bots) {
