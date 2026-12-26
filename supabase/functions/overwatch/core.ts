@@ -3,7 +3,7 @@
 // starting points: every read is logged and graded so they can be tuned (docs/OVERWATCH.md).
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
 type Dict = Record<string, any>;
-export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number | null; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number } };
+export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number | null; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number; cells?: number; lev?: number; stop?: number; tp?: number } };
 export type Market = { m5: Bar[]; m15: Bar[]; h1: Bar[]; h4: Bar[] };
 export type Input = { trade: Trade; coin: Market; btc: Market; oi: { t: number; v: number }[]; btcOi: { t: number; v: number }[]; longShare: { t: number; v: number }[]; taker: { buy: number; sell: number; mins: number } | null; peakPnl: number; now: number };
 
@@ -206,6 +206,7 @@ export function say(state: string, f: Dict, why: string): string {
   o.push(`${f.symbol} ${f.side}: ${state}${why ? ` (${why})` : ""}`);
   o.push(`P&L ${f.pnl >= 0 ? "+" : ""}${f.pnl.toFixed(2)} USDT (${pc(f.pnlPct)}), price ${px(f.price)}${f.giveBackPct >= 10 ? `, ${f.giveBackPct.toFixed(0)}% given back from the peak` : ""}`);
   if (f.hours != null) o.push(`Open ${span(f.hours)}`);
+  if (f.grid) { const g = f.grid; o.push(`Grid ${px(g.low)} to ${px(g.high)}${g.cells ? `, ${g.cells} grids` : ""}${g.lev ? `, ${g.lev}x` : ""}. ${g.stop ? `Stop ${px(g.stop)}` : "NO STOP LOSS SET"}${f.liq > 0 ? `, liquidation ${px(f.liq)}` : ""}`); }
   if (f.exitReasons?.length) o.push(`My view: close it. Why: ${f.exitReasons.join("; ")}`);
   if (f.levelBroken) o.push(`The level I gave you is broken: a 15m candle closed ${L ? "below" : "above"} ${px(f.levelBroken)}`);
   const b = f.btc, r = f.rs;

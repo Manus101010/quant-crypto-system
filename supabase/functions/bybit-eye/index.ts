@@ -52,7 +52,7 @@ Deno.serve(async (req) => {
       const answered = snap.fresh ? await db(`overwatch_manual?open_id=eq.${encodeURIComponent(snap.fresh.id)}`) : [];
       snap.manual = answered[0] ?? null;
       alerts = evaluate(snap.bots, now, answered.length ? { ...snap, fresh: null } : snap);
-      const g = guard(purse, purses(snap.bots, snap.fresh, snap.manual)); purse = g.purse; alerts.push(...g.alerts);
+      const g = guard(purse, purses(snap.bots, snap.fresh, snap.manual), snap.scan === "ok" && !snap.bots.some((b: any) => b.error), snap.bots.map((b: any) => Number(b.detail?.create_time || 0) / 1000)); purse = g.purse; alerts.push(...g.alerts);
     } catch (e) {
       error = (e as Error).message;
       errorSince = state?.error_since ?? now.toISOString();

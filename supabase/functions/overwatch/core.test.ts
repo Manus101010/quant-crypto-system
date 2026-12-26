@@ -80,3 +80,8 @@ test("last night's AT long is called what it was", () => {
   const m = step({ state: "WATCH", pending: null, pending_n: 0, calm_n: 0 }, "GET OUT", 4); assert.equal(m.state, "GET OUT"); assert.ok(m.changed);
   const a = analyse(input(make(rise), "short")), t = say("GET OUT", { ...a.facts, exitReasons: why }, "first look"); assert.match(t, /My view: close it/); assert.ok(!/[–—]|undefined|NaN/.test(t)); assert.equal(span(0.5), "30m");
 });
+
+test("the bot's own setup is shown, and a missing stop is called out", () => {
+  const a = analyse(input(make(rise), "short", { trade: { ...input(flat, "short").trade, grid: { low: 0.045, high: 0.056, profit: 1, open: 1, fills: 9, cells: 88, lev: 7 } } })), t = say("WATCH", a.facts, "");
+  assert.match(t, /Grid 0.045 to 0.056, 88 grids, 7x. NO STOP LOSS SET/); assert.ok(!/undefined|NaN/.test(t));
+});

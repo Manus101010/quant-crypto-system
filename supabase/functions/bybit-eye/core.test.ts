@@ -77,7 +77,16 @@ test("money guard: an unnamed bot is watched from its first minute", () => {
   g = two(g.purse, f(88)); assert.match(g.alerts.find((a) => a.key === "loss:open:1:10")!.text, /haven't named yet is down 12.0%/);
   g = two(g.purse, f(73)); const loud = g.alerts.filter((a) => a.key.startsWith("loss") && !a.silent); assert.equal(loud.length, 1); assert.match(loud[0].text, /^GET OUT.*down 27.0%.*25% limit/);
   g = two(g.purse, f(90)); assert.ok(g.alerts.some((a) => a.key === "loss:open:1:25"), "stays marked, so hovering never repeats it");
-  assert.deepEqual(guard(g.purse, []).purse, {});
+  assert.equal(guard(g.purse, []).purse["open:1"].gone, 1);
   assert.equal(purses([], { id: "x", invested: null, equity: 5 }, null).length, 0);
   assert.match(purses([], { id: "x", invested: 10, equity: 5 }, { symbol: "ATUSDT", side: "long" })[0].name, /Your AT long bot/);
+});
+
+test("money guard: said once, survives a failed read, and says when a bot closes", () => {
+  const f = (eq: number) => purses([], { id: "open:1000", invested: 100, equity: eq }, { symbol: "ATUSDT", side: "short" }), two = (p: any, x: any) => guard(guard(p, x).purse, x);
+  let g = two({}, f(111)); g = two(g.purse, f(105)); g = two(g.purse, f(108));
+  assert.ok(g.alerts.some((a) => a.key.startsWith("gave")), "stays marked while it hovers, so it is not sent twice");
+  g = guard(g.purse, [], false); assert.equal(g.alerts.length, 0); assert.ok(g.purse["open:1000"].peak > 10, "a failed read forgets nothing");
+  g = guard(g.purse, []); assert.equal(g.alerts.length, 0); g = guard(g.purse, []); assert.match(g.alerts[0].text, /AT short bot has closed. I last saw it at \+8.0%/); assert.deepEqual(g.purse, {});
+  assert.equal(guard(two({}, f(105)).purse, [], true, [1003]).alerts.length, 0, "handed over to its Bot ID, not closed");
 });

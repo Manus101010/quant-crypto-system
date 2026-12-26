@@ -26,7 +26,7 @@ export function trades(snap: Dict): Trade[] {
   const out: Trade[] = [];
   for (const b of snap?.bots ?? []) if (!b.closed && !b.error && b.mark > 0) {
     const g = b.detail; out.push({ id: `grid:${b.bot_id}`, symbol: b.symbol, side: b.side, mark: b.mark, pnl: +g.pnl, pnlPct: 100 * +g.pnl_per, entry: +g.entry_price, liq: b.liq, notional: Math.abs(+g.current_position) * b.mark, equity: +g.equity, opened: +g.create_time / 1000,
-      grid: { low: +g.min_price, high: +g.max_price, profit: +g.grid_profit, open: +g.unrealised_pnl, fills: +g.arbitrage_num } });
+      grid: { low: +g.min_price, high: +g.max_price, profit: +g.grid_profit, open: +g.unrealised_pnl, fills: +g.arbitrage_num, cells: +g.cell_number || undefined, lev: +g.leverage || undefined, stop: +g.stop_loss_price || undefined, tp: +g.take_profit_price || undefined } });
   }
   for (const p of snap?.positions ?? []) {
     const im = +p.positionIM || +p.positionValue / (+p.leverage || 1), pnl = +p.unrealisedPnl;
