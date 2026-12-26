@@ -177,8 +177,22 @@ export const broke = (level: number | null | undefined, side: string, close: num
 
 // Two reads in a row to escalate, three calm reads to relax: no flip flopping.
 export type Mem = { state: string; pending: string | null; pending_n: number; calm_n: number };
-const rank: Dict = { HEALTHY: 0, WATCH: 1, "ROLLING OVER": 2 };
+const rank: Dict = { HEALTHY: 0, WATCH: 1, "ROLLING OVER": 2, "GET OUT": 3 };
+export const MAX_LOSS = 25;                       // his own rule: a trade may lose at most 25%
+// Reasons to be out that don't depend on guessing where price goes next.
+export function exits(raw: string, f: Dict, breaks: number): string[] {
+  const loss = -f.pnlPct, o: string[] = [];
+  if (loss >= MAX_LOSS) o.push(`you are down ${loss.toFixed(1)}%, past your own ${MAX_LOSS}% limit`);
+  if (breaks >= 2 && loss >= 5) o.push(`${breaks} of the levels I gave you have broken`);
+  if (raw === "ROLLING OVER" && loss >= 10) o.push("the turn against you is confirmed on the 15m and you are losing");
+  if (f.hours >= 3 && loss >= 10) o.push(`it has been open ${span(f.hours)}, longer than your 1 to 3 hour trades, and it is losing`);
+  return o;
+}
+export const span = (h: number) => { const m = Math.round(h * 60); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+// The chart can look fine while the trade is not: a loss of 10% is never "healthy".
+export const temper = (raw: string, pnlPct: number, why: string[]) => (why.length ? "GET OUT" : raw === "HEALTHY" && pnlPct <= -10 ? "WATCH" : raw);
 export function step(m: Mem, raw: string, score: number): Mem & { changed: boolean } {
+  if (raw === "GET OUT") return { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: m.state !== raw };
   if (rank[raw] > rank[m.state]) { const n = m.pending === raw || (m.pending && rank[m.pending] > rank[m.state]) ? m.pending_n + 1 : 1; return n >= 2 ? { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: true } : { ...m, pending: raw, pending_n: n, calm_n: 0, changed: false }; }
   const calmer = rank[raw] < rank[m.state] && (raw !== "HEALTHY" || score <= 3), n = calmer ? m.calm_n + 1 : 0;
   return n >= 3 ? { state: raw, pending: null, pending_n: 0, calm_n: 0, changed: true } : { ...m, pending: null, pending_n: 0, calm_n: n, changed: false };
@@ -191,6 +205,8 @@ export function say(state: string, f: Dict, why: string): string {
   const L = f.side === "long", o: string[] = [];
   o.push(`${f.symbol} ${f.side}: ${state}${why ? ` (${why})` : ""}`);
   o.push(`P&L ${f.pnl >= 0 ? "+" : ""}${f.pnl.toFixed(2)} USDT (${pc(f.pnlPct)}), price ${px(f.price)}${f.giveBackPct >= 10 ? `, ${f.giveBackPct.toFixed(0)}% given back from the peak` : ""}`);
+  if (f.hours != null) o.push(`Open ${span(f.hours)}`);
+  if (f.exitReasons?.length) o.push(`My view: close it. Why: ${f.exitReasons.join("; ")}`);
   if (f.levelBroken) o.push(`The level I gave you is broken: a 15m candle closed ${L ? "below" : "above"} ${px(f.levelBroken)}`);
   const b = f.btc, r = f.rs;
   o.push(`Bitcoin ${px(b.price)}: ${pc(b.ch15)} in 15m, ${pc(b.ch1h)} in 1h. ${{ own: "Barely affecting this trade", bitcoin: "Driving this trade", mixed: "Partly affecting this trade", unknown: "Link not clear yet" }[b.driver as string]}`);

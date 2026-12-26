@@ -81,7 +81,7 @@ def test_a_retry_reuses_the_paid_wording(monkeypatch):
     be.send_alerts(lambda m: False, c, NOW)
     assert c.t["bybit_alerts"][0]["delivered_at"] is None
     be.send_alerts(lambda m: out.append(m) or True, c, NOW)
-    assert len(n) == 1 and "Still fine." in out[0] and "on balance I read it as healthy" in out[0]
+    assert len(n) == 1 and "Still fine." in out[0]
 
 
 def test_old_reads_are_not_paid_for(monkeypatch):
@@ -158,3 +158,20 @@ def test_honest_rounding_passes_and_made_up_numbers_do_not():
     src = '{"oi1h":-0.9162,"price":0.06277,"level":0.05999,"pnl":-1.723,"rsi":84.19,"minutesOpen":51}'
     assert ow.unknown_numbers("Down 1.72. Open interest fell 0.9% in 51 minutes, RSI 84, price 0.0628.", src) == []
     assert ow.unknown_numbers("Target 0.0550, up 7.5%, RSI 91.", src) == [0.055, 7.5, 91.0]
+
+
+def test_get_out_only_with_reasons_and_never_softened(store):
+    out = "VERDICT: GET OUT\nI would close this. You are down 32.8%, past your 25% limit."
+    f = {**FACTS, "state": "GET OUT", "pnlPct": -32.84, "exitReasons": ["you are down 32.8%, past your own 25% limit"]}
+    assert ow.write("ow_change", f, RULE, claude(out))["verdict"] == "GET OUT"
+    assert ow.write("ow_change", f, RULE, claude(GOOD)) is None          # softened: plain wording is used
+    assert ow.write("ow_change", FACTS, RULE, claude(out)) is None       # no reason: Claude can't invent one
+
+
+def test_one_verdict_the_more_careful_one():
+    r = {"id": 1, "kind": "ow_update", "text": "x\ny", "created_at": NOW.isoformat(), "ai_text": "Down.", "ai_verdict": "WATCH",
+         "facts": {"state": "HEALTHY", "symbol": "ATUSDT", "side": "long"}}
+    m = be._overwatch(r, NOW)["message"]
+    assert "Watch" in m and "ealthy" not in m
+    r["facts"]["state"] = "GET OUT"
+    assert "🚨" in be._overwatch(r, NOW)["message"]

@@ -66,7 +66,7 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
     plain = [r for r in fresh if r not in asks and not str(r.get("kind") or "").startswith("ow_")]
     stamp = {"delivered_at": now.isoformat()}
     sent = 0
-    if plain and send("🔔 <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"]) for r in plain)):
+    if plain and send(("🚨" if any(r["text"].startswith("GET OUT") for r in plain) else "🔔") + " <b>Bybit</b>\n" + "\n".join("• " + escape(r["text"], quote=False) for r in plain)):
         sent += len(plain)
         c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in plain]).execute()
     if asks:                                           # one question is enough, the newest
@@ -88,7 +88,7 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
     return sent
 
 
-ICON = {"HEALTHY": "🟢", "WATCH": "🟠", "ROLLING OVER": "🔴"}
+ICON = {"HEALTHY": "🟢", "WATCH": "🟠", "ROLLING OVER": "🔴", "GET OUT": "🚨"}
 
 
 def _overwatch(r: dict, now: dt.datetime) -> dict:
@@ -100,10 +100,10 @@ def _overwatch(r: dict, now: dt.datetime) -> dict:
         ai = overwatch_ai.write(r["kind"], f, r["text"])
     note = "" if ai else _ai_note(now)
     state = f.get("state") or "WATCH"
+    if ai and list(ICON).index(ai["verdict"]) > list(ICON).index(state):
+        state = ai["verdict"]                          # one verdict: the more careful of the two
     head = f"{ICON.get(state, '🟠')} <b>Overwatch · {escape(str(f.get('symbol') or '').replace('USDT', ''))} {escape(str(f.get('side') or ''))} · {escape(state.capitalize())}</b>"
     body = ai["text"] if ai else r["text"].split("\n", 1)[-1]
-    if ai and ai["verdict"] != state:
-        body += f"\nMy scoring says {state.lower()}, but on balance I read it as {ai['verdict'].lower()}."
     body += note
     out = {"message": f"{head}\n{escape(body, quote=False)}"}
     return {**out, "ai_text": ai["text"], "ai_verdict": ai["verdict"], "ai_cost": ai["cost"]} if ai and "cost" in ai else out
@@ -162,28 +162,34 @@ def _recent_ideas(hours: int = 12) -> list[dict]:
         return []
 
 
-def _take_idea(coin: str, side: str) -> str:
+def _take_idea(coin: str, side: str, opened: float | None = None) -> str:
     """If the new bot matches an idea the app sent, mark it taken and quote its plan."""
     d = next((d for d in _recent_ideas() if d["coin"] == coin and d["mode"] == side), None)
     if not d:
         return "This is your own trade, not one of my ideas. I'll watch it just the same."
+    sent = dt.datetime.fromisoformat(d["t"]).replace(tzinfo=dt.timezone.utc)
+    late = (opened - sent.timestamp()) / 3600 if opened else 0
+    if late > 1:                                        # his AT long: 4h 22m after the idea, 16% higher
+        return (f"I sent {coin} {side} {late:.0f}h before you opened this, at {d['entry']:g}. That plan is out of date, "
+                "so I'm treating this as your own trade.")
     try:
         import json
         from triggers import db
         db.set_state(f"grid_idea:{d['id']}", json.dumps({**d, "taken": True}, default=float))
     except Exception as exc:                            # noqa: BLE001
         log.warning("could not mark the idea taken: %s", exc)
-    return f"This is {d.get('agent') or 'my'} idea from today. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
+    return f"This is {d.get('agent') or 'Quantcore'}'s idea. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
 
 
 def _coin_buttons(c) -> list[str]:
-    """Coins he traded last, then the scanner's latest signals, as one tap answers."""
-    picks: list[str] = [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4]
+    """The coin he traded last (both ways), then the latest ideas. Bybit doesn't say which coin."""
+    picks: list[str] = []
     try:
-        for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(6).execute().data or []:
+        for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(1).execute().data or []:
             coin = t["symbol"].replace("USDT", "")
             picks += [f"{coin} {t['side']}", f"{coin} {'short' if t['side'] == 'long' else 'long'}"]
-        for t in c.table("triggers").select("symbol,direction,fired_at").eq("status", "fired").order("fired_at", desc=True).limit(4).execute().data or []:
+        picks += [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4]
+        for t in [] if len(picks) >= 4 else c.table("triggers").select("symbol,direction,fired_at").eq("status", "fired").order("fired_at", desc=True).limit(4).execute().data or []:
             picks.append(f"{t['symbol'].replace('-USD', '')} {t['direction']}")
     except Exception as exc:                            # noqa: BLE001 (he can still type it)
         log.warning("coin buttons failed: %s", exc)
@@ -214,8 +220,15 @@ def answer(text: str, c=None) -> str | None:
         return "I can't see a new grid bot that needs naming. I'll ask as soon as I spot one."
     coin, side = m.group(1).upper(), m.group(2).lower()
     c.table("overwatch_manual").upsert({"open_id": new["id"], "symbol": f"{coin}USDT", "side": side}).execute()
-    return (f"🔭 Got it: {coin} {side}. My first read comes within about 5 minutes.\n"
-            f"{_take_idea(coin, side)}\n"
+    try:
+        c.rpc("run_overwatch", {}).execute()            # read it now, not at the next 5 minute mark
+        when = "in under a minute"
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("could not start the first read: %s", exc)
+        when = "within about 5 minutes"
+    return (f"🔭 Got it: {coin} {side}. My first read comes {when}.\n"
+            f"{_take_idea(coin, side, new.get('opened'))}\n"
+            "Is a stop loss set on the bot in Bybit? It's the only thing that works while you sleep: I can't close trades.\n"
             "Wrong coin? Just send the right one.\n"
             "For liquidation and range warnings too, paste its Bot ID (Bybit, bot Details page).")
 

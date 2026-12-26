@@ -52,7 +52,33 @@ export function fundingCostPerHour(side: string, rate: number, intervalHours: nu
   return ((side === "short" ? -rate : rate) * 100) / (intervalHours || 8);
 }
 
-export type Alert = { key: string; text: string; kind?: string; facts?: Dict };
+export type Alert = { key: string; text: string; kind?: string; facts?: Dict; silent?: boolean };
+
+// Watches the money in every open bot from its first minute, named or not (26 Dec 2026: a bot
+// he had not named yet lost a third of its money overnight and nothing was said).
+export const MAX_LOSS = 25;                       // his own rule: a trade may lose at most 25%
+const STEPS = [10, 15, 20, 25, 35, 45, 55, 65, 75, 85];
+export type Purse = Record<string, { peak: number; worst: number; last: number }>;
+export function purses(bots: Dict[], fresh: Dict | null, manual: Dict | null): { id: string; name: string; pct: number }[] {
+  const out = bots.filter((b) => !b.closed && !b.error && b.detail?.pnl_per != null).map((b) => ({ id: `grid:${b.bot_id}`, name: `Your ${String(b.symbol).replace("USDT", "")} ${b.side} bot`, pct: 100 * Number(b.detail.pnl_per) }));
+  if (fresh?.invested) out.push({ id: String(fresh.id), name: manual ? `Your ${String(manual.symbol).replace("USDT", "")} ${manual.side} bot` : "The new bot you haven't named yet", pct: 100 * (fresh.equity / fresh.invested - 1) });
+  return out.filter((p) => Number.isFinite(p.pct));
+}
+export function guard(prev: Purse, now: { id: string; name: string; pct: number }[]): { alerts: Alert[]; purse: Purse } {
+  const alerts: Alert[] = [], purse: Purse = {};
+  for (const p of now) {
+    const was = prev[p.id] ?? { peak: 0, worst: 0, last: 0 };
+    // Two minutes in a row, so one odd reading while money moves can't raise a false alarm.
+    const m = purse[p.id] = { peak: Math.max(was.peak, Math.min(was.last, p.pct)), worst: Math.min(was.worst, Math.max(was.last, p.pct)), last: p.pct };
+    const hit = STEPS.filter((s) => m.worst <= -s), top = hit.at(-1);
+    for (const s of hit) alerts.push({ key: `loss:${p.id}:${s}`, kind: "guard", silent: s !== top, text: s >= MAX_LOSS
+      ? `GET OUT: ${p.name} is down ${Math.abs(p.pct).toFixed(1)}%. That is past your own ${MAX_LOSS}% limit. My view: close it. I can't close it for you`
+      : `${p.name} is down ${Math.abs(p.pct).toFixed(1)}%. Your limit is ${MAX_LOSS}%` });
+    if (m.peak >= 5 && p.pct <= m.peak / 2 && p.pct > 0) alerts.push({ key: `gave:${p.id}`, kind: "guard", text: `${p.name} has given back half its profit: it was up ${m.peak.toFixed(1)}%, now ${p.pct.toFixed(1)}%` });
+    if (m.peak >= 5 && p.pct <= 0) alerts.push({ key: `flip:${p.id}`, kind: "guard", text: `${p.name} was up ${m.peak.toFixed(1)}% and is now losing (${p.pct.toFixed(1)}%)` });
+  }
+  return { alerts, purse };
+}
 export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
   const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
   if (n) {
