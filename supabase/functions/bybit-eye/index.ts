@@ -1,7 +1,7 @@
 // Runs every minute from pg_cron. Saves a read only snapshot and queues new alerts
 // in bybit_alerts, which the scanner's monitor sends to its Telegram chat.
 // Secrets: BYBIT_API_KEY, BYBIT_API_SECRET.
-import { type Alert, evaluate, snapshot, watch } from "./core.ts";
+import { type Alert, evaluate, guard, purses, snapshot } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 
 async function db(path: string, method = "GET", body?: unknown) {
@@ -48,13 +48,11 @@ Deno.serve(async (req) => {
     const prev = new Set<string>(state?.active_alerts ?? []);
     let purse = state?.purse ?? {}, snap = null, error: string | null = null, errorSince: string | null = null, alerts: Alert[];
     try {
-      snap = await snapshot(await db("bybit_watch?active=eq.true"), env("BYBIT_API_KEY"), env("BYBIT_API_SECRET"), fetch, purse);
-      const answered = snap.fresh && !snap.fresh.unsure ? await db(`overwatch_manual?open_id=eq.${encodeURIComponent(snap.fresh.id)}`) : [];
+      snap = await snapshot(await db("bybit_watch?active=eq.true"), env("BYBIT_API_KEY"), env("BYBIT_API_SECRET"));
+      const answered = snap.fresh ? await db(`overwatch_manual?open_id=eq.${encodeURIComponent(snap.fresh.id)}`) : [];
       snap.manual = answered[0] ?? null;
       alerts = evaluate(snap.bots, now, answered.length ? { ...snap, fresh: null } : snap);
-      const held = await db("overwatch_state?state=eq.GET%20OUT&select=trade_id").catch(() => []);
-      const w = watch(purse, snap, Math.floor(now.getTime() / 1000), held.map((r: any) => r.trade_id));
-      purse = w.purse; alerts.push(...w.alerts); snap.blind = w.blind; delete snap.pot;
+      const g = guard(purse, purses(snap.bots, snap.fresh, snap.manual), snap.scan === "ok" && !snap.bots.some((b: any) => b.error), snap.bots.map((b: any) => Number(b.detail?.create_time || 0) / 1000)); purse = g.purse; alerts.push(...g.alerts);
     } catch (e) {
       error = (e as Error).message;
       errorSince = state?.error_since ?? now.toISOString();
