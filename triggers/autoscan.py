@@ -360,6 +360,22 @@ def _grid_sent(ideas: list, status: str) -> None:
         log.error("grid ideas record failed — %s", exc)
 
 
+def _pin_ideas(ideas: list, status: str) -> None:
+    """Keep the newest ideas pinned: Overwatch sends far more messages, and he missed 15 ideas
+    in 48 hours (27 Dec). Never raises."""
+    if not ideas or status != "ok":
+        return
+    try:
+        new, old = telegram.last_message_id, tdb.get_state("ideas:pinned")
+        if telegram.pin(new, int(old) if old else None):
+            tdb.set_state("ideas:pinned", str(new))
+    except Exception as exc:                          # noqa: BLE001
+        log.warning("could not pin the ideas — %s", exc)
+
+
+IDEAS_NEXT = "🎯 Your trade ideas are in the next message."
+
+
 def run_due() -> list[str]:
     """Run every scan slot (and the morning brief, and the trade messages) that's due now."""
     ran = []
@@ -384,6 +400,7 @@ def run_due() -> list[str]:
             log.info("digest %s: %d trade(s), %d skipped, status=%s", dkey,
                      sum(1 for r in recs if r[0] == "plan"), sum(1 for r in recs if r[0] == "skip"),
                      status)
+            _pin_ideas(gideas, status)
             _grid_sent(gideas, status)
             if status in ("failed", "claim_failed"):
                 tdb.delete_state(dkey)              # nothing went out: retry next poll
@@ -397,18 +414,24 @@ def run_due() -> list[str]:
         try:
             import morning_brief
             import trade_digest
-            # 7am: new trades go inside the brief (one message, not two). If the send
+            # 7am: new trades go inside the brief, grid ideas in their own pinned message
+            # after it (they were lost at the bottom of the brief). If the send
             # fails their plans are not saved, so the 3:30pm message picks them up.
             dmsg, recs, grid, gideas = _sections(header="New trades")
-            brief = morning_brief.build_brief(new_trades=dmsg, grid=grid)
+            brief = morning_brief.build_brief(new_trades=dmsg, grid=IDEAS_NEXT if gideas else grid)
             # Plans are saved before the send (deliver), so a failure after the brief
             # goes out can't make the 3:30pm message repeat these trades.
             status = trade_digest.deliver(brief, recs)
             if status == "claim_failed":
                 # Could not save the plans: send the brief without the trades so the
                 # morning brief still arrives; the trades stay pending for 3:30pm.
-                status = trade_digest.deliver(morning_brief.build_brief(new_trades="", grid=grid), [])
-            _grid_sent(gideas, status)
+                status = trade_digest.deliver(morning_brief.build_brief(new_trades="", grid=IDEAS_NEXT if gideas else grid), [])
+            if gideas:
+                gstatus = trade_digest.deliver(grid, [])
+                if gstatus == "failed":               # surely not delivered: safe to try once more
+                    gstatus = trade_digest.deliver(grid, [])
+                _pin_ideas(gideas, gstatus)
+                _grid_sent(gideas, gstatus)
             log.info("brief: status=%s, %d new trade(s)", status, sum(1 for r in recs if r[0] == "plan"))
             ran.append("brief")
         except Exception as exc:                      # noqa: BLE001

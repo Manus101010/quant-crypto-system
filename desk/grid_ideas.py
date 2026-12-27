@@ -327,7 +327,7 @@ def render(sel: dict, note: str = "") -> str:
     """"" with no idea: watch and skip lines never make a message on their own."""
     if not sel["ideas"]:
         return ""
-    out = [f"🧮 <b>Grid ideas</b> ({len(sel['ideas'])}, your setups)", HOW, "",
+    out = [f"🎯 <b>TRADE IDEAS</b> ({len(sel['ideas'])} grids, your setups)", HOW, "",
            "\n\n".join(idea_text(i + 1, d) for i, d in enumerate(sel["ideas"])), ""]
     for r in sel["watch"]:
         out.append(f"⏳ Watch <b>{r['base']}</b> {r['pct']:+.0f}%: stretched up, wait for the roll over.")

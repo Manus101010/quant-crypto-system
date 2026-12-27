@@ -154,3 +154,32 @@ def test_unknown_sends_a_price_free_notice(store, monkeypatch):
     monkeypatch.setattr(telegram, "send_message", lambda m, **k: notes.append(m) or True)
     td.deliver("msg", RECS, send=lambda m: "unknown")
     assert len(notes) == 1 and "/open" in notes[0]
+
+
+def test_7am_ideas_get_their_own_pinned_message(store, monkeypatch):
+    from triggers import autoscan
+    from desk import grid_ideas
+    import morning_brief
+    store.d["ideas:pinned"] = "7"
+    monkeypatch.setattr(autoscan.tdb, "get_state", store.d.get)
+    monkeypatch.setattr(autoscan.tdb, "set_state", store.d.__setitem__)
+    monkeypatch.setattr(autoscan, "_digest_due", lambda now=None: None)
+    monkeypatch.setattr(autoscan, "_brief_due", lambda: dt.datetime(2026, 12, 27, 7, 0))
+    monkeypatch.setattr(autoscan, "_ds4_before_message", lambda: None)
+    monkeypatch.setattr(autoscan, "due", lambda: [])
+    monkeypatch.setattr(autoscan, "_run_ds4", lambda now=None: False)
+    monkeypatch.setattr(autoscan, "_sections", lambda header=None: ("", [], "GRID", [{"coin": "HOME"}]))
+    monkeypatch.setattr(morning_brief, "build_brief", lambda new_trades="", grid="": f"brief[{grid}]")
+    monkeypatch.setattr(telegram, "is_configured", lambda: True)
+    sent, pins, rec = [], [], []
+
+    def send(m):
+        sent.append(m)
+        telegram.last_message_id = 100 + len(sent)
+        return "ok"
+    monkeypatch.setattr(telegram, "send_message_status", send)
+    monkeypatch.setattr(telegram, "pin", lambda new, old=None: pins.append((new, old)) or True)
+    monkeypatch.setattr(grid_ideas, "record", lambda ideas, status: rec.append(status))
+    autoscan.run_due()
+    assert sent == [f"brief[{autoscan.IDEAS_NEXT}]", "GRID"]
+    assert pins == [(102, 7)] and store.d["ideas:pinned"] == "102" and rec == ["ok"]

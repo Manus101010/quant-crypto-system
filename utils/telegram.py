@@ -117,6 +117,36 @@ def _failed_or_unknown(exc: Exception) -> str:
     return "unknown"
 
 
+last_message_id: int | None = None          # of the last message that surely went out
+
+
+def _note_id(r) -> None:
+    global last_message_id
+    try:
+        last_message_id = r.json()["result"]["message_id"]
+    except Exception:                              # noqa: BLE001
+        last_message_id = None
+
+
+def pin(message_id: int | None, old_id: int | None = None) -> bool:
+    """Pin one message at the top of the chat (quietly) and unpin the one before. Never raises."""
+    if not is_configured() or not message_id:
+        return False
+    base = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+    try:
+        r = requests.post(f"{base}/pinChatMessage", json={"chat_id": TELEGRAM_CHAT_ID, "message_id": message_id,
+                                                          "disable_notification": True}, timeout=_TIMEOUT)
+        if r.status_code != 200:
+            log.warning("telegram: pin %d — %s", r.status_code, r.text[:200])
+            return False
+        if old_id and old_id != message_id:
+            requests.post(f"{base}/unpinChatMessage", json={"chat_id": TELEGRAM_CHAT_ID, "message_id": old_id}, timeout=_TIMEOUT)
+        return True
+    except Exception as exc:                       # noqa: BLE001
+        log.warning("telegram: pin failed — %s", _safe(exc))
+        return False
+
+
 def send_message_status(text: str, *, parse_mode: str = "HTML",
                         disable_preview: bool = True) -> str:
     """Send once and say what happened: "ok" (delivered), "failed" (definitely not
@@ -141,6 +171,7 @@ def send_message_status(text: str, *, parse_mode: str = "HTML",
     except Exception as exc:                       # noqa: BLE001
         return _failed_or_unknown(exc)
     if r.status_code == 200:
+        _note_id(r)
         return "ok"
     log.warning("telegram: sendMessage %d — %s", r.status_code, r.text[:200])
     if r.status_code == 400 and parse_mode:      # HTML parse error: one plain text retry
@@ -151,6 +182,7 @@ def send_message_status(text: str, *, parse_mode: str = "HTML",
         except Exception as exc:                   # noqa: BLE001
             return _failed_or_unknown(exc)
         if r2.status_code == 200:
+            _note_id(r2)
             return "ok"
         return "unknown" if r2.status_code >= 500 else "failed"
     if r.status_code >= 500:                     # a 502/504 can still have delivered it
