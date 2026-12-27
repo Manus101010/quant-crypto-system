@@ -550,7 +550,8 @@ def test_run_due_7am_brief_through_the_real_team(live_db, monkeypatch):
         None if tdb.get_state("brief:daily") else dt.datetime(2026, 12, 17, 20, 0)))
     autoscan.run_due()
     briefs = [m for m in sent if "New trades" in m]
-    assert len(briefs) == 1 and "Dusk · Short ZEC" in briefs[0] and "Undertow · XYZ" in briefs[0]
+    assert len(briefs) == 1 and "Dusk · Short ZEC" in briefs[0] and autoscan.IDEAS_NEXT in briefs[0]
+    assert "Undertow · XYZ" in sent[-1] and "TRADE IDEAS" in sent[-1]           # their own message
     assert tdb.get_state(f"plan:{tid}")
 
 
