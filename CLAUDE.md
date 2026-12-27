@@ -11,3 +11,6 @@ Manus trades short futures grid bots on Bybit by hand. Plain English, short, no 
 - Edge functions are deployed as a one line import pinned to a commit of this public repo. After a merge, redeploy them and restart the monitor workflow.
 - Tests: `python -m pytest -q` and `node --experimental-strip-types --test supabase/functions/*/core.test.ts`.
 - Grid ideas tested about break even. Never present them, or Overwatch's chart calls, as proven.
+- Start with `docs/HANDOVER.md` (where things stand, what is next). Past decisions: `docs/DECISIONS.md`. Routines: `/ship`, `/trade-check`, `/idea-review`.
+- Plan first: for anything bigger than a small fix, show him the plan and check it before building.
+- This repo is public. Never commit keys, balances or anything personal.
