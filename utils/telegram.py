@@ -62,6 +62,8 @@ def send_message(text: str, *, parse_mode: str = "HTML",
         "parse_mode": parse_mode,
         "disable_web_page_preview": disable_preview,
     }
+    if buttons == []:                     # clear any old buttons off his screen
+        payload["reply_markup"] = {"remove_keyboard": True}
     if buttons:
         payload["reply_markup"] = {"keyboard": [[{"text": b} for b in buttons[i:i + 2]] for i in range(0, len(buttons), 2)],
                                    "one_time_keyboard": True, "resize_keyboard": True}

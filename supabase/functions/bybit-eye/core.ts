@@ -88,7 +88,7 @@ export function guard(prev: Purse, now: { id: string; name: string; pct: number 
   }
   return { alerts, purse };
 }
-const ASK = "FIRST set a stop: bot Details, Status tab, edit TP/SL, Stop Loss 20%. Then, best: in Bybit open the bot, tap Details, copy the Bot ID and paste it here. That shows me the coin, side, range, grids, leverage, stop and liquidation. In a hurry? Tap the coin below";
+const ASK = "1. Set a stop: in Bybit tap TP/SL under the bot, Stop Loss 20%. 2. Tell me the coin: type it with the side, like BTC short. Or paste the Bot ID (bot Details page) and I can also see your range, stop and liquidation. Bybit does not tell me the coin, so I no longer guess";
 export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
   const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
   if (n) {
