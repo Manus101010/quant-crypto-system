@@ -33,10 +33,25 @@ estimate from open interest with guessed leverage, not CoinGlass.
 
 ## New grid bots
 Bybit has no call that lists bots or gives a new Bot ID. `bybit-eye` instead compares the money in
-the Trading Bot account with the bots it knows (`findNew`), dates it from the funding history, and
-asks which coin it is (one tap buttons, or type `CATI long`). P&L then comes from the money in the
-bot. Liquidation, range and entry need the Bot ID (paste it, or `/addbot`). With two unnamed bots
-at once only the newest is asked about.
+the Trading Bot account with the bots it knows (`unnamed`), dates it from the funding history, and
+asks which coin it is (type `CATI long`). P&L then comes from the money in the bot. Liquidation,
+range and entry need the Bot ID (paste it, or `/addbot`).
+
+A percent is only worked out for a bot without a Bot ID when it is certainly the only one. The
+funding history moves are kept (`bybit_state.purse._pot`) and replayed in order, so closing one bot
+and opening the next counts as one.
+
+## Not watching
+Anything that cannot be read is said out loud (`watch` and `blindness` in `bybit-eye/core.ts`):
+an unreadable Bot ID, two or more bots without one, an amount or history Bybit does not show. Said
+on the second bad minute, then hourly, or every 15 minutes if the last reading was 10% down or
+worse, and once when it is back. Warning levels and best profit are kept, and follow a bot to its
+pasted Bot ID. Overwatch keeps its last read, marked old: a Get out is never dropped for want of
+a figure.
+
+Known limits: if one of two unnamed bots closes, which one is unknown until the other's ID is
+pasted or both close. Adding money to, or taking profit out of, a bot without an ID looks like
+another move and can make it "not watched".
 
 ## What happens when something breaks
 | Breaks | Then |

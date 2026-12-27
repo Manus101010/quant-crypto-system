@@ -93,3 +93,10 @@ test("a chart based Get out needs a second read and is taken back when its reaso
   assert.ok(bouncing("short", 0.0510, 0.05155)); assert.ok(!bouncing("short", 0.05154, 0.05155)); assert.ok(bouncing("long", 1.01, 1)); assert.ok(!bouncing("long", 0.99, 1));
   let m: any = { state: "GET OUT", pending: null, pending_n: 0, calm_n: 0 }; m = step(m, "WATCH", 5); assert.equal(m.state, "GET OUT"); m = step(m, "WATCH", 5); assert.equal(m.state, "WATCH"); assert.ok(m.changed);
 });
+
+test("a Get out is kept and marked old when the money is lost, never turned healthy", async () => {
+  const { holdOld, OLD } = await import("./core.ts");
+  const said = "AAAUSDT short: GET OUT\nMy view: close it";
+  assert.equal(holdOld(said), OLD + said);
+  assert.equal(holdOld(holdOld(said)), OLD + said, "marked once");
+});

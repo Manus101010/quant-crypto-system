@@ -7,6 +7,7 @@ Read this first in a new thread. Update it when something here stops being true.
 ## Working now
 - Ideas at 7am, 3:30pm, 7pm on his clock (`config.TRAVEL`), or when he texts `ideas`. Own message, newest one pinned.
 - Overwatch: every 5 minutes. Money guard: every minute, warns at 10, 15, 20, 25% down.
+- When it cannot read a bot it says NOT WATCHING and repeats until it can (`docs/OVERWATCH.md`). Built 27 Dec, live only once shipped.
 - `team` lists every agent and its job (`agents/roster.py`).
 - New bot: he types the coin and side (`BTC short`) or pastes the Bot ID. Guessed coin buttons were tried three times, were wrong each time, and are gone. Do not bring them back.
 
@@ -19,10 +20,13 @@ Read this first in a new thread. Update it when something here stops being true.
 ## Agents and market conditions
 Dusk works when Bitcoin's trend is up or mixed, Vesper only up, Ricochet only mixed, Tailwind only when longs are allowed. Quiet in the wrong market is correct, not a fault.
 
-## Next, in order
-1. Bybit's liquidation feed (`allLiquidation`). Tested 27 Dec: it connects from Supabase; no liquidations heard on 9 coins in two 55 second listens. Log it silently while a trade is open, and only let it message him if the log shows it warns early.
-2. Judge the ideas after 60 are graded. Coins missing from MEXC are not graded yet (PLAYSOUT): use Bybit candles.
-3. Tidy: `bybit-probe` and `bybit-reach-test` are test functions, safe to delete once 1 is settled.
+## Next, in order (one at a time)
+1. Loss warnings that went silent (built 27 Dec, waiting to go live).
+2. Normal positions.
+3. Grading on Bybit prices. Judge the ideas after 60 are graded. Coins missing from MEXC are not graded yet (PLAYSOUT): use Bybit candles.
+4. Bybit's liquidation feed (`allLiquidation`), last. Tested 27 Dec: it connects from Supabase; no liquidations heard on 9 coins in two 55 second listens. Log it silently while a trade is open, and only let it message him if the log shows it warns early.
+
+Tidy: `bybit-probe` and `bybit-reach-test` are test functions, safe to delete once 4 is settled.
 
 ## Tested and rejected
 - A 4h green, red, chop zone filter (like Pumponomics) on 701 past ideas: no gain.
