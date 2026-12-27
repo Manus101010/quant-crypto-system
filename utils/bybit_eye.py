@@ -198,6 +198,9 @@ def answer(text: str, c=None) -> str | None:
     if re.fullmatch(r"/?ideas?\s*[?!.]?", t, re.I):
         from agents import team
         return team.on_demand()
+    if re.fullmatch(r"/?(the )?(team|agents)\s*[?!.]?", t, re.I):
+        from agents import roster
+        return roster.text()
     if re.fullmatch(r"\d{15,22}", t):
         from triggers import db
         from utils.tg_commands import handle

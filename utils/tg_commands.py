@@ -21,7 +21,7 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 _API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
-_HELP = ("🤖 <b>Commands</b>\nideas — fresh trade ideas from Bybit, any time\n/status — market gate, BTC, armed setups, risk\n"
+_HELP = ("🤖 <b>Commands</b>\nideas — fresh trade ideas from Bybit, any time\nteam — who does what\n/status — market gate, BTC, armed setups, risk\n"
          "/open — your open trades with live R\n/took HYPE — mark a trade as taken\n"
          "/untook HYPE — undo\n/longs off | on — switch long alerts off/on\n/scan — run a scan now\n"
          "/guard short DOODUSDT grid 0.0016 0.0025 200 5x 263.86 [sl X] [@entry] — check a grid\n"
@@ -121,6 +121,9 @@ def handle(text: str) -> str:
     cmd = cmd.lower().split("@")[0]
     if cmd in ("/start", "/help"):
         return _HELP
+    if cmd in ("/team", "/agents"):
+        from agents import roster
+        return roster.text()
     if cmd == "/status":
         return _status()
     if cmd == "/open":
