@@ -1,6 +1,6 @@
 // Every 5 minutes (pg_cron): read each open trade, vote, log, and queue a message when due.
 // Uses only Bybit's public market data plus the snapshot bybit-eye already saved.
-import { analyse, board, bouncing, broke, exits, temper, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
+import { analyse, board, bouncing, broke, exits, temper, holdOld, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 type Dict = Record<string, any>;
 const key = env("SUPABASE_SERVICE_ROLE_KEY"), H = { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
@@ -34,7 +34,7 @@ export function trades(snap: Dict): Trade[] {
   }
   // A bot he named by coin only: no Bot ID needed, P&L comes from the money in it.
   const n = snap?.fresh, m = snap?.manual;
-  if (n && m) out.push({ id: `bot:${n.id}`, symbol: m.symbol, side: m.side, mark: 0, pnl: n.invested ? n.equity - n.invested : 0, pnlPct: n.invested ? 100 * (n.equity / n.invested - 1) : 0, entry: null, liq: 0, notional: 0, equity: n.equity, opened: n.opened ?? Date.parse(m.created_at) / 1000 });
+  if (n && m && n.invested && !n.unsure) out.push({ id: `bot:${n.id}`, symbol: m.symbol, side: m.side, mark: 0, pnl: n.equity - n.invested, pnlPct: 100 * (n.equity / n.invested - 1), entry: null, liq: 0, notional: 0, equity: n.equity, opened: n.opened ?? Date.parse(m.created_at) / 1000 });
   return out;
 }
 async function grade(now: number) {
@@ -57,10 +57,18 @@ Deno.serve(async (req) => {
     const [[acct], [cfg]] = await Promise.all([db("bybit_state?id=eq.1&select=snapshot,updated_at,error"), db("overwatch_config?id=eq.1")]);
     if (acct?.snapshot?.fresh) acct.snapshot.manual = (await db(`overwatch_manual?open_id=eq.${encodeURIComponent(acct.snapshot.fresh.id)}`))[0] ?? null;   // named a second ago counts
     const fresh = acct && !acct.error && now - Date.parse(acct.updated_at) / 1000 < 600, open = fresh ? trades(acct.snapshot) : [];
+    // Trades we know are open but can't value: keep what was last said.
+    const lost: string[] = fresh ? (acct.snapshot.blind ?? []).map((b: Dict) => b.trade) : trades(acct?.snapshot).map((t) => t.id);
+    for (const id of lost.filter((id) => !open.some((t) => t.id === id))) {
+      const [row] = await db(`overwatch_state?trade_id=eq.${encodeURIComponent(id)}&select=last_text`);
+      if (row?.last_text) await db(`overwatch_state?trade_id=eq.${encodeURIComponent(id)}`, "PATCH", { last_text: holdOld(row.last_text), updated_at: new Date(now * 1000).toISOString() });
+    }
     if (open.length) {
       const [btc, btcOi] = await Promise.all([market("BTCUSDT", now), oi("BTCUSDT")]);
       for (const t of open.slice(0, 5)) try {
-        const [coin, coinOi, share, tape, [mem]] = await Promise.all([market(t.symbol, now), oi(t.symbol), series("account-ratio", { symbol: t.symbol, period: "5min", limit: "50" }, (x) => +x.buyRatio), pub("recent-trade", { symbol: t.symbol, limit: "1000" }), db(`overwatch_state?trade_id=eq.${encodeURIComponent(t.id)}&symbol=eq.${t.symbol}&side=eq.${t.side}`)]);
+        let [coin, coinOi, share, tape, [mem]] = await Promise.all([market(t.symbol, now), oi(t.symbol), series("account-ratio", { symbol: t.symbol, period: "5min", limit: "50" }, (x) => +x.buyRatio), pub("recent-trade", { symbol: t.symbol, limit: "1000" }), db(`overwatch_state?trade_id=eq.${encodeURIComponent(t.id)}&symbol=eq.${t.symbol}&side=eq.${t.side}`)]);
+        // Named by coin first, Bot ID pasted later: a Get out already given still counts.
+        if (!mem && t.id.startsWith("grid:")) mem = (await db(`overwatch_state?symbol=eq.${t.symbol}&side=eq.${t.side}&state=eq.GET%20OUT&trade_id=like.bot:open:*`)).find((r: Dict) => Math.abs(Number(r.trade_id.split(":")[2]) - t.opened) < 90);
         if (now - (coin.m5.at(-1)?.t ?? 0) > 1200) throw new Error("price data is old");
         if (!t.mark) t.mark = coin.m5.at(-1)!.c;
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);

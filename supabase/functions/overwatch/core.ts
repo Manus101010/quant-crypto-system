@@ -237,3 +237,7 @@ export function say(state: string, f: Dict, why: string): string {
 // The helpers' scoreboard, shown by /overwatch.
 const HELPERS: [string, string, number][] = [["Bitcoin", "bitcoin", 2], ["Strength", "strength", 2], ["Structure", "structure", 3], ["Trend", "trend", 2], ["1h and 4h", "higher", 2], ["Candles", "candles", 1], ["Volume and flow", "volume", 1], ["Grid", "grid", 2], ["Overheated", "stretched", 4]];
 export const board = (v: Dict) => "Helpers (0 = no worry): " + HELPERS.map(([n, k, m]) => `${n} ${v[k]}/${m}`).join(", ");
+
+// When the money can't be read, the last read stays up, marked as old. It never turns Healthy by itself.
+export const OLD = "NOT WATCHING right now. The figures and view below are old.\n";
+export const holdOld = (text: string) => (text.startsWith(OLD) ? text : OLD + text);

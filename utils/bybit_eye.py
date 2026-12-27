@@ -217,6 +217,9 @@ def answer(text: str, c=None) -> str | None:
     new = ((rows or [{}])[0].get("snapshot") or {}).get("fresh")
     if not new:
         return "I can't see a new grid bot that needs naming. I'll ask as soon as I spot one."
+    if new.get("unsure"):
+        return ("I can't watch this one by coin name: I can't tell what you put into it. "
+                "Paste the Bot ID of each open bot (Bybit, bot Details page).")
     coin, side = m.group(1).upper(), m.group(2).lower()
     c.table("overwatch_manual").upsert({"open_id": new["id"], "symbol": f"{coin}USDT", "side": side}).execute()
     try:
