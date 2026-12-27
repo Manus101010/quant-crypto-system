@@ -70,7 +70,7 @@ def send_alerts(send, c=None, now: dt.datetime | None = None) -> int:
         sent += len(plain)
         c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in plain]).execute()
     if asks:                                           # one question is enough, the newest
-        if send("🔭 <b>Overwatch</b>\n" + escape(asks[-1]["text"]), buttons=_coin_buttons(c)):
+        if send("🔭 <b>Overwatch</b>\n" + escape(asks[-1]["text"]), buttons=[]):
             sent += 1
             c.table("bybit_alerts").update(stamp).in_("id", [r["id"] for r in asks]).execute()
     # Only the newest read of each trade matters if several have piled up.
@@ -185,38 +185,8 @@ def _take_idea(coin: str, side: str, opened: float | None = None) -> str:
     return f"This is {d.get('agent') or 'Quantcore'}'s idea. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
 
 
-def hot_coins(data: dict) -> list[str]:
-    """Coins on the Bybit board by how far they moved in about the last 3 hours, either way."""
-    def move(r):
-        h = r.get("h1") or []
-        return abs(r["last"] / h[-4][4] - 1) if len(h) > 4 and h[-4][4] else 0.0
-    return [r["base"] for r in sorted(data.get("rows") or [], key=move, reverse=True)]
-
-
-STOP_STEPS = ("<b>Set a stop now:</b> bot Details, Status tab, edit TP/SL, Stop Loss <b>20%</b>. "
-              "If Trailing Stop is there, 10%. Bybit runs it while you sleep. I can't.")
-
-
-def _coin_buttons(c) -> list[str]:
-    """What is moving on Bybit right now, then the coin he traded last, both ways each. He opens
-    bots on coins that are running (BLESS, 27 Dec, was on no list). Bybit doesn't say which coin."""
-    picks: list[str] = []
-    try:
-        from desk import bybit_board
-        for coin in hot_coins(bybit_board.fetch(c)["data"])[:4]:
-            picks += [f"{coin} long", f"{coin} short"]
-    except Exception as exc:                            # noqa: BLE001
-        log.warning("movers for the buttons unavailable: %s", exc)
-    try:
-        for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(1).execute().data or []:
-            coin = t["symbol"].replace("USDT", "")
-            picks += [f"{coin} {t['side']}", f"{coin} {'short' if t['side'] == 'long' else 'long'}"]
-        picks += [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4] if len(picks) < 6 else []
-        for t in [] if len(picks) >= 4 else c.table("triggers").select("symbol,direction,fired_at").eq("status", "fired").order("fired_at", desc=True).limit(4).execute().data or []:
-            picks.append(f"{t['symbol'].replace('-USD', '')} {t['direction']}")
-    except Exception as exc:                            # noqa: BLE001 (he can still type it)
-        log.warning("coin buttons failed: %s", exc)
-    return list(dict.fromkeys(picks))[:10]
+STOP_STEPS = ("<b>Set a stop now:</b> in Bybit tap <b>TP/SL</b> under the bot, Stop Loss <b>20%</b>. "
+              "Bybit runs it while you sleep. I can't.")
 
 
 NAMED = re.compile(r"\s*\$?([A-Za-z0-9]{1,20}?)(?:/?USDT?)?[\s,]+(long|short)\s*[.!]?\s*$", re.I)

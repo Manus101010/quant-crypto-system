@@ -119,12 +119,12 @@ def test_ordinary_chat_is_ignored_and_nothing_new_is_explained(monkeypatch):
     assert "overwatch_manual" not in c.t
 
 
-def test_new_bot_question_has_buttons_and_is_asked_once(monkeypatch):
+def test_new_bot_question_clears_old_buttons_and_is_asked_once(monkeypatch):
     c = _world(monkeypatch, overwatch_state=[{"symbol": "CATIUSDT", "side": "long"}], bybit_alerts=[
         {"id": i, "key": "new", "kind": "ask_coin", "text": "New grid bot spotted", "delivered_at": None, "created_at": NOW.isoformat()} for i in (1, 2)])
     out = []
     be.send_alerts(lambda m, buttons=None: out.append((m, buttons)) or True, c, NOW)
-    assert len(out) == 1 and out[0][1][:2] == ["CATI long", "CATI short"]
+    assert len(out) == 1 and out[0][1] == []
     assert all(r["delivered_at"] for r in c.t["bybit_alerts"])
 
 

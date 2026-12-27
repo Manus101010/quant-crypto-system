@@ -50,7 +50,7 @@ MAKER_FEE = 0.0002
 TAKER_FEE = 0.00055
 BOARD_TTL_S = 900                      # reuse a board this fresh (failed send retries, MEXC limits)
 _board_cache: dict = {}
-FOOTER = ("Open one? I spot new bots myself: tap the coin when I ask and Overwatch takes over.\n"
+FOOTER = ("Open one? I spot new bots myself: tell me the coin when I ask and Overwatch takes over.\n"
           "<i>Your style of trade, about break even in testing. Every idea is graded in R.</i>")
 HOW = "Bybit app: Trade > Trading Bots > Futures Grid > Manual, Arithmetic."
 

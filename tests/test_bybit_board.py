@@ -92,7 +92,6 @@ def test_naming_a_bot_links_it_to_the_idea(monkeypatch):
     from tests.test_bybit_eye import C
     fresh = {"id": "open:1", "opened": dt.datetime.now(dt.timezone.utc).timestamp()}
     c = C(bybit_state=[{"id": 1, "snapshot": {"fresh": fresh}}])
-    assert be._coin_buttons(c)[0] == "ZIL short"
     r = be.answer("ZIL short", c)
     assert "Undertow's idea" in r and "0.0011087" in r and json.loads(s["grid_idea:a:ZIL"])["taken"] is True
     assert "in under a minute" in r and "run_overwatch" in c.calls and "Stop Loss" in r
@@ -103,21 +102,6 @@ def test_naming_a_bot_links_it_to_the_idea(monkeypatch):
     assert "out of date" in r and "Its plan" not in r and "taken" not in json.loads(s["grid_idea:a:ZIL"])
 
 
-def test_buttons_put_the_coin_he_just_traded_first(monkeypatch):
-    from tests.test_bybit_eye import C
-    monkeypatch.setattr(be, "_recent_ideas", lambda hours=12: [{"coin": x, "mode": "long"} for x in ("PLAYSOUT", "ALGO", "AT")])
-    c = C(overwatch_state=[{"symbol": "ATUSDT", "side": "long", "updated_at": "x"}])
-    monkeypatch.setattr(bb, "fetch", lambda c=None: (_ for _ in ()).throw(RuntimeError("down")))
-    assert be._coin_buttons(c) == ["AT long", "AT short", "PLAYSOUT long", "ALGO long"]
-
-
-def test_buttons_lead_with_what_is_moving_now(monkeypatch):
-    from tests.test_bybit_eye import C
-    row = lambda b, was, last, pct: {"base": b, "last": last, "pct": pct, "h1": [[0, 1, 1, 1, was, 1]] * 6}
-    data = {"rows": [row("AT", 1, 1.01, 40), row("ZEC", 1, 1.0, 9), row("BLESS", 1, 1.09, 14), row("ICNT", 1, 0.95, -13)]}
-    monkeypatch.setattr(bb, "fetch", lambda c=None: {"data": data})
-    b = be._coin_buttons(C(overwatch_state=[{"symbol": "ATUSDT", "side": "short", "updated_at": "x"}]))
-    assert b[:4] == ["BLESS long", "BLESS short", "ICNT long", "ICNT short"] and "AT short" in b and len(b) <= 10
 
 
 def test_ideas_command(monkeypatch):
