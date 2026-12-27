@@ -185,19 +185,38 @@ def _take_idea(coin: str, side: str, opened: float | None = None) -> str:
     return f"This is {d.get('agent') or 'Quantcore'}'s idea. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
 
 
+def hot_coins(data: dict) -> list[str]:
+    """Coins on the Bybit board by how far they moved in about the last 3 hours, either way."""
+    def move(r):
+        h = r.get("h1") or []
+        return abs(r["last"] / h[-4][4] - 1) if len(h) > 4 and h[-4][4] else 0.0
+    return [r["base"] for r in sorted(data.get("rows") or [], key=move, reverse=True)]
+
+
+STOP_STEPS = ("<b>Set a stop now:</b> bot Details, Status tab, edit TP/SL, Stop Loss <b>20%</b>. "
+              "If Trailing Stop is there, 10%. Bybit runs it while you sleep. I can't.")
+
+
 def _coin_buttons(c) -> list[str]:
-    """The coin he traded last (both ways), then the latest ideas. Bybit doesn't say which coin."""
+    """What is moving on Bybit right now, then the coin he traded last, both ways each. He opens
+    bots on coins that are running (BLESS, 27 Dec, was on no list). Bybit doesn't say which coin."""
     picks: list[str] = []
+    try:
+        from desk import bybit_board
+        for coin in hot_coins(bybit_board.fetch(c)["data"])[:4]:
+            picks += [f"{coin} long", f"{coin} short"]
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("movers for the buttons unavailable: %s", exc)
     try:
         for t in c.table("overwatch_state").select("symbol,side,updated_at").order("updated_at", desc=True).limit(1).execute().data or []:
             coin = t["symbol"].replace("USDT", "")
             picks += [f"{coin} {t['side']}", f"{coin} {'short' if t['side'] == 'long' else 'long'}"]
-        picks += [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4]
+        picks += [f"{d['coin']} {d['mode']}" for d in _recent_ideas()][:4] if len(picks) < 6 else []
         for t in [] if len(picks) >= 4 else c.table("triggers").select("symbol,direction,fired_at").eq("status", "fired").order("fired_at", desc=True).limit(4).execute().data or []:
             picks.append(f"{t['symbol'].replace('-USD', '')} {t['direction']}")
     except Exception as exc:                            # noqa: BLE001 (he can still type it)
         log.warning("coin buttons failed: %s", exc)
-    return list(dict.fromkeys(picks))[:6]
+    return list(dict.fromkeys(picks))[:10]
 
 
 NAMED = re.compile(r"\s*\$?([A-Za-z0-9]{1,20}?)(?:/?USDT?)?[\s,]+(long|short)\s*[.!]?\s*$", re.I)
@@ -235,7 +254,7 @@ def answer(text: str, c=None) -> str | None:
         when = "within about 5 minutes"
     return (f"🔭 Got it: {coin} {side}. My first read comes {when}.\n"
             f"{_take_idea(coin, side, new.get('opened'))}\n"
-            "Is a stop loss set on the bot in Bybit? It's the only thing that works while you sleep: I can't close trades.\n"
+            f"{STOP_STEPS}\n"
             "Wrong coin? Just send the right one.\n"
             "I can't see its range, grids, leverage or stop this way. Paste its Bot ID (Bybit, bot Details page) and I can.")
 
@@ -257,7 +276,7 @@ def bot_setup(b: dict) -> str:
     has += [f"take profit {tp:g}"] if tp else []
     out.append(("Set in Bybit: " + ", ".join(has)) if has else "")
     if not (stop or pct or trail):
-        out.append("⚠️ <b>No stop loss is set on this bot.</b> Add one in Bybit: I can't close it for you.")
+        out.append("⚠️ <b>No stop loss is set on this bot.</b>\n" + STOP_STEPS)
     if liq and mark:
         out.append(f"Liquidation {liq:g}, {abs(liq / mark - 1) * 100:.1f}% away")
     out.append("My first read of the chart is next.")

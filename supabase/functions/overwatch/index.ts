@@ -66,15 +66,17 @@ Deno.serve(async (req) => {
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);
         const input: Input = { trade: t, coin, btc, oi: coinOi, btcOi, longShare: share, taker: tape.length ? { buy: side("Buy"), sell: side("Sell"), mins: Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000) } : null, peakPnl: +(mem?.peak_pnl ?? 0), now };
         const a = analyse(input), f = a.facts as Dict, lost = broke(mem?.level == null ? null : +mem.level, t.side, coin.m15.at(-1)!.c);
-        const breaks = +(mem?.breaks ?? 0) + (lost && t.pnl < 0 ? 1 : 0), seen = exits(a.raw, f, breaks).length > 0 && !bouncing(t.side, t.mark, coin.m15.at(-1)!.c),
-          reasons = exits(a.raw, f, breaks, seen && (mem?.state === "GET OUT" || !!mem?.exit_seen)), verdict = temper(a.raw, t.pnlPct, reasons);
+        const breaks = t.pnl > 0 ? 0 : +(mem?.breaks ?? 0) + (lost ? 1 : 0),   // back in profit wipes the slate
+          seen = exits(a.raw, f, breaks).length > 0 && !bouncing(t.side, t.mark, coin.m15.at(-1)!.c),
+          reasons = exits(a.raw, f, breaks, seen && (mem?.state === "GET OUT" || !!mem?.exit_seen)), held = !reasons.length && mem?.state === "GET OUT" && t.pnlPct <= -5, verdict = held ? "GET OUT" : temper(a.raw, t.pnlPct, reasons);
+        if (held) reasons.push("you are still losing and nothing has cleared since I said it");   // no more on, off, on, off
         if (reasons.length) f.exitReasons = reasons;
         // First look: say what it is now. Waiting for a second read is only for later changes.
         const prev: Mem = mem ?? { state: verdict, pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, verdict, a.score);
         if (lost) { f.levelBroken = +mem.level; if (next.state === "HEALTHY") Object.assign(next, { state: "WATCH", pending: null, pending_n: 0, calm_n: 0, changed: true }); }
         const age = (k: string) => (mem?.[k] ? now - Date.parse(mem[k]) / 1000 : Infinity);
         const jolt = a.facts.btc.shock && age("last_shock_at") > 2700;
-        const why = !mem ? "first look" : lost ? "my level broke" : next.changed ? (prev.state === "GET OUT" ? "I take back Get out: the reason for it has gone" : `was ${prev.state.toLowerCase()}`) : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= (reasons.length ? 840 : 1740) ? (reasons.length ? "still open" : "30 minute update") : "";
+        const why = !mem ? "first look" : lost ? "my level broke" : next.changed ? (prev.state === "GET OUT" ? "I take back Get out: the reason for it has gone" : `was ${prev.state.toLowerCase()}`) : jolt ? "Bitcoin just made a big move" : age("last_msg_at") >= (reasons.length ? 3540 : 1740) ? (reasons.length ? "still open" : "30 minute update") : "";
         const iso = new Date(now * 1000).toISOString(), text = say(next.state, a.facts, why);
         await db("overwatch_state?on_conflict=trade_id", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, state: next.state, pending: next.pending, pending_n: next.pending_n, calm_n: next.calm_n, peak_pnl: a.peak, breaks, exit_seen: seen, level: why || mem?.level == null ? a.facts.turnLevel : mem.level, last_text: `${text}\n${board(a.votes)}`, updated_at: iso, last_msg_at: why ? iso : mem?.last_msg_at ?? null, last_shock_at: jolt ? iso : mem?.last_shock_at ?? null }, "resolution=merge-duplicates,return=minimal");
         await db("overwatch_log", "POST", { trade_id: t.id, symbol: t.symbol, side: t.side, at: iso, price: t.mark, state: next.state, raw: a.raw, score: a.score, votes: a.votes, facts: a.facts, sent: why || null });

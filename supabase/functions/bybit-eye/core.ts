@@ -88,7 +88,7 @@ export function guard(prev: Purse, now: { id: string; name: string; pct: number 
   }
   return { alerts, purse };
 }
-const ASK = "Best: in Bybit open the bot, tap Details, copy the Bot ID and paste it here. That shows me the coin, side, range, grids, leverage, stop and liquidation. In a hurry? Tap the coin below";
+const ASK = "FIRST set a stop: bot Details, Status tab, edit TP/SL, Stop Loss 20%. Then, best: in Bybit open the bot, tap Details, copy the Bot ID and paste it here. That shows me the coin, side, range, grids, leverage, stop and liquidation. In a hurry? Tap the coin below";
 export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
   const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
   if (n) {
