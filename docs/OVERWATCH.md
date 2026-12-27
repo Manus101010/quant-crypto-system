@@ -55,3 +55,8 @@ at once only the newest is asked about.
   time at score 0 and 50% at scores 2 and 3.
 - Small, overlapping sample from one market mood, coins picked with hindsight. Not proof either way.
 So he describes, he doesn't forecast. Don't tune on this sample; retest on 30+ days first.
+
+
+## Stops
+
+Bybit has no API to set or change TP/SL on a running bot (site only), so nothing here can do it, even with a trading key. He sets them in the app: Details, Status, TP/SL. Default suggestion: Stop Loss 20% (his hard limit is 25%), Trailing Stop 10%.
