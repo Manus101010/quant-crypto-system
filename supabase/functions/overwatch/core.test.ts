@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { analyse, type Bar, board, bouncing, broke, closed, exits, span, temper, clusters, type Input, type Market, say, step, structure } from "./core.ts";
+import { analyse, type Bar, board, bouncing, broke, closed, decide, exits, gridOf, span, temper, clusters, type Input, type Market, say, step, structure } from "./core.ts";
 const NOW = 1_800_000_000;
 let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
 // path(i) gives the close of 5m bar i (0..N-1); higher timeframes are built from it.
@@ -76,7 +76,7 @@ test("last night's AT long is called what it was", () => {
   const f = { pnlPct: -32.84, hours: 5.1 }, why = exits("WATCH", f, 0);
   assert.equal(temper("HEALTHY", f.pnlPct, why), "GET OUT"); assert.match(why[0], /32.8%, past your own 25% limit/); assert.match(why[1], /5h 6m/);
   assert.equal(temper("HEALTHY", -12, exits("HEALTHY", { pnlPct: -12, hours: 1 }, 0)), "WATCH"); assert.equal(temper("HEALTHY", 8, []), "HEALTHY");
-  assert.deepEqual(exits("WATCH", { pnlPct: -6, hours: 1 }, 2), ["2 of the levels I gave you have broken"]); assert.deepEqual(exits("ROLLING OVER", { pnlPct: 4, hours: 9 }, 5), []);
+  assert.deepEqual(exits("WATCH", { pnlPct: -10, hours: 1 }, 2), ["2 of the levels I gave you have broken"]); assert.deepEqual(exits("WATCH", { pnlPct: -9.9, hours: 1 }, 2), []); assert.deepEqual(exits("ROLLING OVER", { pnlPct: 4, hours: 9 }, 5), []);
   const m = step({ state: "WATCH", pending: null, pending_n: 0, calm_n: 0 }, "GET OUT", 4); assert.equal(m.state, "GET OUT"); assert.ok(m.changed);
   const a = analyse(input(make(rise), "short")), t = say("GET OUT", { ...a.facts, exitReasons: why }, "first look"); assert.match(t, /My view: close it/); assert.ok(!/[–—]|undefined|NaN/.test(t)); assert.equal(span(0.5), "30m");
 });
@@ -100,3 +100,36 @@ test("a Get out is kept and marked old when the money is lost, never turned heal
   assert.equal(holdOld(said), OLD + said);
   assert.equal(holdOld(holdOld(said)), OLD + said, "marked once");
 });
+
+test("two broken levels is Rolling over from 5% down and Get out from 10%", () => {
+  const read = (mem: any, pct: number, o: any = {}) => decide(mem, o.raw ?? "WATCH", { pnlPct: pct, hours: 1 }, o.pnl ?? pct, o.lost ?? true, o.bounce ?? false);
+  const one = { state: "WATCH", breaks: 1 };
+  assert.equal(read(one, -4.9).verdict, "WATCH");
+  const warn = read(one, -5.3); assert.equal(warn.verdict, "ROLLING OVER"); assert.deepEqual(warn.reasons, []); assert.ok(warn.seen);
+  assert.equal(read(one, -5.3, { bounce: true }).verdict, "WATCH");
+  assert.equal(read({ ...one, exit_seen: true }, -9.9).verdict, "ROLLING OVER");
+  const out = read({ state: "ROLLING OVER", breaks: 2, exit_seen: true }, -10, { lost: false });
+  assert.equal(out.verdict, "GET OUT", "no extra wait once it passes 10%"); assert.match(out.reasons[0], /2 of the levels/);
+  assert.equal(read(one, -5.3, { pnl: 1 }).breaks, 0);
+  const m = step({ state: "WATCH", pending: null, pending_n: 0, calm_n: 0 }, "ROLLING OVER", 7); assert.equal(m.state, "WATCH", "two reads in a row");
+});
+test("the 25% limit is exactly as it was", () => {
+  assert.equal(decide({ state: "WATCH" }, "HEALTHY", { pnlPct: -25, hours: 1 }, -25, false, true).verdict, "GET OUT");
+  assert.equal(decide({ state: "WATCH" }, "HEALTHY", { pnlPct: -24.9, hours: 1 }, -24.9, false, false).verdict, "WATCH");
+});
+test("a Get out already given still holds while 5% down", () => {
+  const d = decide({ state: "GET OUT", breaks: 3, exit_seen: true }, "WATCH", { pnlPct: -6, hours: 1 }, -6, false, false);
+  assert.equal(d.verdict, "GET OUT"); assert.match(d.reasons.at(-1)!, /nothing has cleared/);
+});
+
+test("a % stop and a Trailing Stop are never called no stop", () => {
+  const bot = { min_price: "0.016", max_price: "0.022", equity: "407.93", pnl_per: "0.1449835", cell_number: "20", leverage: "5" };
+  const text = (o: any) => { const a = analyse(input(make(rise), "short", { trade: { ...input(flat, "short").trade, grid: gridOf({ ...bot, ...o }) } })); return say("WATCH", a.facts, ""); };
+  assert.match(text({}), /NO STOP LOSS SET/);
+  const trail = text({ trailing_stop_per: "0.05", trailing_stop_exit_equity: "388.23" });
+  assert.match(trail, /Trailing Stop 5%, closes at about \+9.0%/); assert.ok(!/NO STOP/.test(trail));
+  assert.ok(!/NO STOP/.test(text({ trailing_stop_per: "0.05" })));
+  const pct = text({ stop_loss_per: "0.2" }); assert.match(pct, /Stop Loss 20%/); assert.ok(!/NO STOP|[–—]|undefined|NaN/.test(pct));
+  assert.match(text({ stop_loss_price: "0.0225" }), /Stop 0.0225/);
+});
+

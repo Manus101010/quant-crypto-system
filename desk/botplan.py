@@ -187,7 +187,8 @@ def text(p: dict) -> str:
         f"• Mode: <b>{side}</b>, Arithmetic, <b>{g['grids']} grids</b>",
         f"• Price range: <b>{_p(g['lo'])}</b> to <b>{_p(g['hi'])}</b>",
         f"• Leverage: <b>{g['leverage']}x</b> · Investment: <b>${g['investment']:,.2f}</b>",
-        f"• Stop loss price: <b>{_p(g['stop'])}</b> (set it in TP/SL)",
+        "• Stop Loss: <b>20%</b> (in TP/SL switch USDT to %)",
+        f"• The idea is wrong past <b>{_p(g['stop'])}</b>",
         f"• Close it after {g['max_hold_h']}h if neither the stop nor your exit has hit",
         f"Worst case (every grid filled, then stopped): about ${g['worst_loss']:.2f}"
         + (f" · Liquidation about {_p(g['liq'])}" if g.get("liq") else ""),

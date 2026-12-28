@@ -95,7 +95,7 @@ def test_every_plan_passes_the_guard():
 def test_plan_text_is_enterable_and_short():
     sel = gi.select(fake_board(), longs_ok=False, investment=150, mmr=0.05)
     txt = gi.render(sel)
-    assert "ZEC: Short grid" in txt and "Stop <b>" in txt and "x</b>" in txt
+    assert "ZEC: Short grid" in txt and "Stop Loss <b>20%</b>" in txt and "x</b>" in txt
     assert "Futures Grid > Manual" in txt and "close within 3h" in txt
     assert "ran +38% today" in txt and "4h turned" in txt
     assert "Watch <b>SKYAI1</b>" in txt and txt.rstrip().endswith(gi.FOOTER)

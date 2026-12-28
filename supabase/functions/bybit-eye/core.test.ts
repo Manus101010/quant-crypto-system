@@ -223,7 +223,7 @@ test("going live with a bot open keeps its levels and best profit and says nothi
   const manual = { symbol: "BTWUSDT", side: "short" };
   for (let m = 0; m < 5; m++) assert.deepEqual(d.at(T + 9000 + 60 * m, 104.4, hist, [], { manual }), []);
   const p = d.purse[id];
-  assert.deepEqual([p.peak, p.worst, p.gave, p.name], [9.5, -12.3, true, "Your BTW short bot"]);
+  assert.deepEqual([p.peak, p.worst, p.gave, p.gaves, p.name], [9.5, -12.3, 9.5, 1, "Your BTW short bot"]);
 });
 
 test("removing a wrong Bot ID never claims to be watching it again", () => {
@@ -237,3 +237,67 @@ test("an update that lands while the money history is failing still starts from 
   d.at(T + 60, 0, [], [], { scan: "HTTP 500" });
   assert.equal(d.fresh(100, [opened(T), opened(T - 900), opened(T - 3000)])!.invested, 100);
 });
+
+// ── best profit warnings and the Trailing Stop ────────────────────────────────
+const bots = (pct: number, extra: any = {}) => [{ id: "open:1", name: "Your BTW short bot", pct, ...extra }];
+// Each figure is read for two minutes. Returns what was newly said.
+function run(pcts: number[], extra: any = {}, start: any = {}) {
+  let purse = start; const seen = new Set<string>(), said: { key: string; text: string }[] = [];
+  for (const p of pcts) for (let k = 0; k < 2; k++) {
+    const g = guard(purse, bots(p, extra)); purse = g.purse;
+    for (const a of g.alerts) { if (!seen.has(a.key) && !a.silent) said.push(a); seen.add(a.key); }
+  }
+  return { said, purse, keys: said.map((a) => a.key) };
+}
+const only = (r: ReturnType<typeof run>, k: string) => r.said.filter((a) => a.key.split(":")[0] === k);
+
+test("half the profit given back is said again after a clearly higher best", () => {
+  const g = only(run([8, 3, 17.7, 8.3]), "gave");
+  assert.deepEqual(g.map((a) => a.key), ["gave:open:1", "gave:open:1:2"]);
+  assert.match(g[1].text, /given back half its profit again: best so far 17.7%, now 8.3%/);
+});
+test("not again for a slightly higher best, or while it hovers", () => {
+  assert.equal(only(run([8, 3, 4.5, 3, 4.5, 2]), "gave").length, 1);
+  assert.equal(only(run([8, 3, 12.9, 4]), "gave").length, 1, "4.9 points higher is not enough");
+  assert.equal(only(run([8, 3, 13, 4]), "gave").length, 2, "5 points higher is");
+});
+test("was up and now losing works the same way", () => {
+  const f = only(run([8, -1, 2, -1, 14, -2]), "flip");
+  assert.deepEqual(f.map((a) => a.key), ["flip:open:1", "flip:open:1:2"]);
+});
+test("a bot warned before the update stays quiet, then warns on a higher best", () => {
+  const old = { "open:1": { peak: 9.5, worst: 0, last: 4, name: "Your BTW short bot", gave: true } };
+  assert.deepEqual(run([4, 3], {}, old).keys.filter((k) => k !== "gave:open:1"), []);
+  // "gave:open:1" is the key the live version already sent, so it is in active_alerts and stays quiet.
+  assert.deepEqual(only(run([4, 16, 7], {}, old), "gave").map((a) => a.key), ["gave:open:1", "gave:open:1:2"]);
+});
+test("Trailing Stop is suggested once, at 12% up, with 7%", () => {
+  assert.equal(only(run([11.9]), "trail").length, 0);
+  const t = only(run([12.4, 20, 13, 30]), "trail");
+  assert.equal(t.length, 1);
+  assert.match(t[0].text, /All Trading Bots, tap Trailing Stop under the bot and set 7%/);
+  assert.match(t[0].text, /Switch it on early, it does not remember an earlier high/);
+  assert.match(t[0].text, /close at about \+4.5%.*guess from very few trades.*can't see it without a Bot ID/);
+});
+test("no Trailing Stop message on one odd reading, or once it has slid under 9%", () => {
+  let g = guard({}, bots(5)); g = guard(g.purse, bots(14)); assert.ok(!g.alerts.some((a) => a.key.startsWith("trail")));
+  const was = { "open:1": { peak: 13, worst: 0, last: 8.9, name: "x" } };
+  assert.equal(only(run([8.9], {}, was), "trail").length, 0);
+  assert.equal(only(run([9], {}, { "open:1": { ...was["open:1"], last: 9 } }), "trail").length, 1);
+});
+test("with a Trailing Stop already on, it is confirmed once and not suggested", () => {
+  const r = run([13, 16], { trail: 5, trailAt: 9.0 });
+  assert.equal(only(r, "trail").length, 0);
+  assert.equal(only(r, "trailon").length, 1);
+  assert.match(only(r, "trailon")[0].text, /5% Trailing Stop on your BTW short bot. It would close the bot at about \+9.0% now/);
+});
+test("Bybit's exit level becomes a percentage, and pasting a Bot ID repeats nothing", () => {
+  const raw = (o: any) => [{ bot_id: "7", symbol: "FIGHTUSDT", side: "short", detail: { pnl_per: "0.1449835", equity: "407.93", create_time: "1798400569870", ...o } }];
+  const on = purses(raw({ trailing_stop_per: "0.05", trailing_stop_exit_equity: "388.23" }), null, null)[0];
+  assert.equal(on.trail, 5); assert.ok(Math.abs(on.trailAt! - 9.0) < 0.05, String(on.trailAt));
+  assert.equal(purses(raw({ trailing_stop_per: "0" }), null, null)[0].trail, undefined);
+  const before = run([16, 7]), named = [{ id: "grid:7", name: "Your BTW short bot", pct: 7, opened: 1 }];
+  const g = guard({ "open:1": before.purse["open:1"] }, named);
+  assert.deepEqual(g.alerts.filter((a) => !a.silent), []);
+});
+
