@@ -23,13 +23,22 @@ Do not just redeploy the old `bybit-eye` (34c94a8): it crashes on the `purse._po
 ## Agents and market conditions
 Dusk works when Bitcoin's trend is up or mixed, Vesper only up, Ricochet only mixed, Tailwind only when longs are allowed. Quiet in the wrong market is correct, not a fault.
 
-## Next, in order (one at a time)
-1. "Given back half its profit" is said only once per bot, so a small early gain uses it up. It should fire again each time the trade makes a clearly higher best profit. Plan only when he asks.
-2. Normal positions.
-3. Grading on Bybit prices. Judge the ideas after 60 are graded. Coins missing from MEXC are not graded yet (PLAYSOUT): use Bybit candles.
-4. Bybit's liquidation feed (`allLiquidation`), last. Tested 27 Dec: it connects from Supabase; no liquidations heard on 9 coins in two 55 second listens. Log it silently while a trade is open, and only let it message him if the log shows it warns early.
+## Built, not live yet: protecting profit (28 Dec)
+Waiting for his yes. Merge, redeploy `bybit-eye` and `overwatch`, restart the monitor.
+- Half profit and "now losing" warnings repeat after a best 5 points higher.
+- Trailing Stop message once a bot has been 12% up, suggesting 7% (a guess, `TRAIL_AT` and `TRAIL_PCT`).
+- Stops are worded as Stop Loss 20% (unit %). Overwatch reads % and Trailing Stops.
+- 10pm on his clock: says once if an open bot has neither stop, or if it can't see.
+- Two broken levels is Get out from 10% down (was 5%). Between 5 and 10 it says Rolling over.
+Going back after it is live: deploy both functions at `95327d4c061eb87153fb60344a87ea0f0f2bb968`
+(the versions live on 28 Dec) and revert the merge for the Python side.
 
-Tidy: `bybit-probe` and `bybit-reach-test` are test functions, safe to delete once 4 is settled.
+## Next, in order (one at a time)
+1. Normal positions, with a daily loss limit.
+2. Grading on Bybit prices. Judge the ideas after 60 are graded. Coins missing from MEXC are not graded yet (PLAYSOUT): use Bybit candles.
+3. Bybit's liquidation feed (`allLiquidation`), last. Tested 27 Dec: it connects from Supabase; no liquidations heard on 9 coins in two 55 second listens. Log it silently while a trade is open, and only let it message him if the log shows it warns early.
+
+Tidy: `bybit-probe` and `bybit-reach-test` are test functions, safe to delete once 3 is settled.
 
 ## Tested and rejected
 - A 4h green, red, chop zone filter (like Pumponomics) on 701 past ideas: no gain.

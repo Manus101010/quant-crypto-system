@@ -74,4 +74,20 @@ So he describes, he doesn't forecast. Don't tune on this sample; retest on 30+ d
 
 ## Stops
 
-Bybit has no API to set or change TP/SL on a running bot (site only), so nothing here can do it, even with a trading key. He sets them in the app: Details, Status, TP/SL. Default suggestion: Stop Loss 20% (his hard limit is 25%), Trailing Stop 10%.
+Bybit has no API to set or change TP/SL or Trailing Stop on a running bot (site only), so nothing
+here can do it, even with a trading key. On Bybit's All Trading Bots page each bot has two buttons:
+TP/SL and Trailing Stop.
+
+- **Stop Loss 20%**: TP/SL, switch the unit from USDT to %. His hard limit is 25%. Never tell him to
+  type a price inside the grid's range: Bybit refuses it.
+- **Trailing Stop**: a % drop from the bot's highest value (the whole bot, not the profit). It counts
+  from when it is switched on, not from an earlier best (seen on FIGHT, 28 Dec, one bot).
+  `bybit-eye` suggests it once a bot has been 12% up, at 7% (`TRAIL_AT`, `TRAIL_PCT` in
+  `bybit-eye/core.ts`). Both numbers are a guess from very few trades.
+- At 10pm on his clock the scanner says once if an open bot has neither, or if it cannot see
+  because there is no Bot ID (`bedtime` in `utils/bybit_eye.py`).
+
+## Get out on broken levels
+
+Two broken levels is Get out from 10% down. Between 5% and 10% down it is Rolling over (was Get out
+from 5% until 28 Dec). The 25% limit is unchanged.

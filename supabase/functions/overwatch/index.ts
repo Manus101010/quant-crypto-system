@@ -1,6 +1,6 @@
 // Every 5 minutes (pg_cron): read each open trade, vote, log, and queue a message when due.
 // Uses only Bybit's public market data plus the snapshot bybit-eye already saved.
-import { analyse, board, bouncing, broke, exits, temper, holdOld, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
+import { analyse, board, bouncing, broke, broken, decide, gridOf, holdOld, type Bar, closed, type Input, type Market, type Mem, say, step, type Trade } from "./core.ts";
 const env = (k: string) => Deno.env.get(k) ?? "";
 type Dict = Record<string, any>;
 const key = env("SUPABASE_SERVICE_ROLE_KEY"), H = { apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
@@ -26,7 +26,7 @@ export function trades(snap: Dict): Trade[] {
   const out: Trade[] = [];
   for (const b of snap?.bots ?? []) if (!b.closed && !b.error && b.mark > 0) {
     const g = b.detail; out.push({ id: `grid:${b.bot_id}`, symbol: b.symbol, side: b.side, mark: b.mark, pnl: +g.pnl, pnlPct: 100 * +g.pnl_per, entry: +g.entry_price, liq: b.liq, notional: Math.abs(+g.current_position) * b.mark, equity: +g.equity, opened: +g.create_time / 1000,
-      grid: { low: +g.min_price, high: +g.max_price, profit: +g.grid_profit, open: +g.unrealised_pnl, fills: +g.arbitrage_num, cells: +g.cell_number || undefined, lev: +g.leverage || undefined, stop: +g.stop_loss_price || undefined, tp: +g.take_profit_price || undefined } });
+      grid: gridOf(g) });
   }
   for (const p of snap?.positions ?? []) {
     const im = +p.positionIM || +p.positionValue / (+p.leverage || 1), pnl = +p.unrealisedPnl;
@@ -74,11 +74,9 @@ Deno.serve(async (req) => {
         const side = (d: string) => tape.filter((x) => x.side === d).reduce((a, x) => a + +x.size * +x.price, 0), times = tape.map((x) => +x.time);
         const input: Input = { trade: t, coin, btc, oi: coinOi, btcOi, longShare: share, taker: tape.length ? { buy: side("Buy"), sell: side("Sell"), mins: Math.max(1, (Math.max(...times) - Math.min(...times)) / 60000) } : null, peakPnl: +(mem?.peak_pnl ?? 0), now };
         const a = analyse(input), f = a.facts as Dict, lost = broke(mem?.level == null ? null : +mem.level, t.side, coin.m15.at(-1)!.c);
-        const breaks = t.pnl > 0 ? 0 : +(mem?.breaks ?? 0) + (lost ? 1 : 0),   // back in profit wipes the slate
-          seen = exits(a.raw, f, breaks).length > 0 && !bouncing(t.side, t.mark, coin.m15.at(-1)!.c),
-          reasons = exits(a.raw, f, breaks, seen && (mem?.state === "GET OUT" || !!mem?.exit_seen)), held = !reasons.length && mem?.state === "GET OUT" && t.pnlPct <= -5, verdict = held ? "GET OUT" : temper(a.raw, t.pnlPct, reasons);
-        if (held) reasons.push("you are still losing and nothing has cleared since I said it");   // no more on, off, on, off
+        const { breaks, seen, reasons, verdict } = decide(mem, a.raw, f, t.pnl, lost, bouncing(t.side, t.mark, coin.m15.at(-1)!.c));
         if (reasons.length) f.exitReasons = reasons;
+        if (broken(t.pnlPct, breaks)) f.levelsBroken = breaks;
         // First look: say what it is now. Waiting for a second read is only for later changes.
         const prev: Mem = mem ?? { state: verdict, pending: null, pending_n: 0, calm_n: 0 }, next = step(prev, verdict, a.score);
         if (lost) { f.levelBroken = +mem.level; if (next.state === "HEALTHY") Object.assign(next, { state: "WATCH", pending: null, pending_n: 0, calm_n: 0, changed: true }); }

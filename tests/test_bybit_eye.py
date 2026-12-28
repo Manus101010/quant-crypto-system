@@ -132,3 +132,82 @@ def test_pasted_bot_id_shows_the_whole_setup_and_starts_a_read(monkeypatch):
     assert "0.045 to 0.056" in sent[0] and "88 grids" in sent[0] and "7x" in sent[0] and "No stop loss is set" in sent[0] and "15.8% away" in sent[0]
     assert "run_overwatch" in c.calls and not s[be.AWAIT]
     assert "No stop" not in be.bot_setup({"symbol": "ATUSDT", "side": "short", "detail": {**d, "stop_loss_price": "0.057"}})
+
+
+# ── 10pm on his clock ─────────────────────────────────────────────────────────
+def _bed(monkeypatch, snap, when, state=None, age=1):
+    import config
+    from triggers import db
+    monkeypatch.setattr(config, "TRAVEL", [("2026-12-13", "2027-01-06", "Europe/Dublin")])
+    state = {} if state is None else state
+    monkeypatch.setattr(db, "get_state", state.get)
+    monkeypatch.setattr(db, "set_state", state.__setitem__)
+    now = dt.datetime.fromisoformat(when).replace(tzinfo=dt.timezone.utc)
+    c = C(bybit_state=[{"id": 1, "snapshot": snap, "error": None, "updated_at": (now - dt.timedelta(minutes=age)).isoformat()}])
+    return c, now, state
+
+
+def _grid(**d):
+    return {"bots": [{"bot_id": "1", "symbol": "FIGHTUSDT", "side": "short", "detail": {"stop_loss_price": "", "stop_loss_per": "", "trailing_stop_per": "0", **d}}]}
+
+
+def test_bedtime_waits_for_10pm_where_he_is(monkeypatch):
+    for when, due in (("2026-12-28T21:59:00", False), ("2026-12-28T22:00:00", True)):
+        c, now, _ = _bed(monkeypatch, _grid(), when)
+        assert bool(be.bedtime(c, now)) is due
+    for when, due in (("2027-01-10T10:59:00", False), ("2027-01-10T11:00:00", True)):   # back in Sydney
+        c, now, _ = _bed(monkeypatch, _grid(), when)
+        assert bool(be.bedtime(c, now)) is due
+
+
+def test_bedtime_is_said_once(monkeypatch):
+    c, now, state = _bed(monkeypatch, _grid(), "2026-12-28T22:00:00")
+    out = []
+    be._bedtime(c, lambda m: False)                     # Telegram refused: try again
+    assert not state
+    monkeypatch.setattr(be, "bedtime", lambda c, f=be.bedtime: f(c, now))
+    be._bedtime(c, lambda m: out.append(m) or True)
+    be._bedtime(c, lambda m: out.append(m) or True)
+    assert len(out) == 1
+    assert "Your FIGHT short bot has no Stop Loss and no Trailing Stop." in out[0] and "USDT to <b>%</b>" in out[0]
+    assert "price" not in out[0]
+
+
+def test_bedtime_is_quiet_when_either_stop_is_on(monkeypatch):
+    for d in ({"stop_loss_price": "0.022"}, {"stop_loss_per": "0.2"}, {"trailing_stop_per": "0.05"}):
+        c, now, state = _bed(monkeypatch, _grid(**d), "2026-12-28T22:00:00")
+        sent = []
+        be.bedtime(c, now)[1] and sent.append(1)
+        assert not sent
+    c, now, _ = _bed(monkeypatch, {"bots": []}, "2026-12-28T22:00:00")
+    assert be.bedtime(c, now) == ("2026-12-28", "")
+
+
+def test_bedtime_says_when_it_cannot_see(monkeypatch):
+    snap = {"bots": [], "fresh": {"id": "open:1"}, "manual": {"symbol": "BTWUSDT", "side": "short"}}
+    c, now, _ = _bed(monkeypatch, snap, "2026-12-28T22:00:00")
+    said = be.bedtime(c, now)[1]
+    assert "can't see whether your BTW short bot has a stop" in said and "no Stop Loss and" not in said
+    for snap, text in (({"bots": [], "fresh": {"id": "open:unsure", "unsure": "many"}}, "bots without a Bot ID"),
+                       ({"bots": [{"bot_id": "9", "symbol": "ATUSDT", "side": "long", "error": "status 1"}]}, "your AT long bot")):
+        c, now, _ = _bed(monkeypatch, snap, "2026-12-28T22:00:00")
+        assert text in be.bedtime(c, now)[1]
+
+
+def test_bedtime_does_not_guess_from_an_old_reading(monkeypatch):
+    c, now, _ = _bed(monkeypatch, _grid(), "2026-12-28T22:00:00", age=30)
+    assert be.bedtime(c, now) is None
+
+
+def test_no_stop_message_asks_for_a_price():
+    from desk import grid_ideas as gi
+    d = {"mode": "short", "coin": "ZIL", "score": 7, "lo": 1.0, "hi": 2.0, "grids": 10, "leverage": 3, "investment": 50, "stop": 2.1, "tp": 0.9, "max_hold_h": 3, "why": "x"}
+    t = gi.idea_text(0, d)
+    assert "Stop Loss <b>20%</b>" in t and "Stop <b>" not in t and "wrong past" in t
+    assert "<b>%</b>" in be.STOP_STEPS and "All Trading Bots" in be.STOP_STEPS and "No price needed" in be.STOP_STEPS
+
+
+def test_bot_setup_shows_where_the_trailing_stop_closes():
+    d = {"trailing_stop_per": "0.05", "trailing_stop_exit_equity": "388.23", "equity": "407.93", "pnl_per": "0.1449835", "stop_loss_per": ""}
+    t = be.bot_setup({"symbol": "FIGHTUSDT", "side": "short", "detail": d})
+    assert "trailing stop 5% (closes at about +9.0%)" in t and "No stop loss" not in t

@@ -59,9 +59,20 @@ export type Alert = { key: string; text: string; kind?: string; facts?: Dict; si
 export const MAX_LOSS = 25;                       // his own rule: a trade may lose at most 25%
 const STEPS = [10, 15, 20, 25, 35, 45, 55, 65, 75, 85];
 export type Purse = Record<string, any>;           // one entry per bot, plus "_pot" (see unnamed)
-type Now = { id: string; name: string; pct: number; opened?: number };
+type Now = { id: string; name: string; pct: number; opened?: number; trail?: number; trailAt?: number };
+// Best profit warnings. A new one needs a best this many points higher than the one last warned about.
+export const AGAIN = 5;
+// Suggest a Trailing Stop once a bot has been TRAIL_AT % up, unless it has already slid under TRAIL_MIN.
+// A guess from very few trades: change the numbers here and nowhere else.
+export const TRAIL_AT = 12, TRAIL_PCT = 7, TRAIL_MIN = TRAIL_AT - 3;
+const signed = (x: number) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}%`;
+// Bybit's exit level is in money; this is the profit or loss on the bot when it gets there.
+function trailing(d: Dict): { trail?: number; trailAt?: number } {
+  const per = Number(d.trailing_stop_per || 0), eq = Number(d.equity || 0), exit = Number(d.trailing_stop_exit_equity || 0);
+  return per ? { trail: 100 * per, trailAt: exit && eq ? 100 * ((1 + Number(d.pnl_per)) * exit / eq - 1) : undefined } : {};
+}
 export function purses(bots: Dict[], fresh: Dict | null, manual: Dict | null): Now[] {
-  const out: Now[] = bots.filter((b) => !b.closed && !b.error && b.detail?.pnl_per != null).map((b) => ({ id: `grid:${b.bot_id}`, name: `Your ${String(b.symbol).replace("USDT", "")} ${b.side} bot`, pct: 100 * Number(b.detail.pnl_per), opened: Number(b.detail.create_time || 0) / 1000 }));
+  const out: Now[] = bots.filter((b) => !b.closed && !b.error && b.detail?.pnl_per != null).map((b) => ({ id: `grid:${b.bot_id}`, name: `Your ${String(b.symbol).replace("USDT", "")} ${b.side} bot`, pct: 100 * Number(b.detail.pnl_per), opened: Number(b.detail.create_time || 0) / 1000, ...trailing(b.detail) }));
   if (fresh?.invested && !fresh.unsure) out.push({ id: String(fresh.id), name: manual ? `Your ${String(manual.symbol).replace("USDT", "")} ${manual.side} bot` : "The new bot you haven't named yet", pct: 100 * (fresh.equity / fresh.invested - 1) });
   return out.filter((p) => Number.isFinite(p.pct));
 }
@@ -70,8 +81,12 @@ function warnings(id: string, m: Dict, pct: number): Alert[] {
   for (const s of hit) out.push({ key: `loss:${id}:${s}`, kind: "guard", silent: s !== top, text: s >= MAX_LOSS
     ? `GET OUT: ${m.name} is down ${Math.abs(pct).toFixed(1)}%. That is past your own ${MAX_LOSS}% limit. My view: close it. I can't close it for you`
     : `${m.name} is down ${Math.abs(pct).toFixed(1)}%. Your limit is ${MAX_LOSS}%` });
-  if (m.gave) out.push({ key: `gave:${id}`, kind: "guard", text: `${m.name} has given back half its profit: it was up ${m.peak.toFixed(1)}%, now ${pct.toFixed(1)}%` });
-  if (m.flip) out.push({ key: `flip:${id}`, kind: "guard", text: `${m.name} was up ${m.peak.toFixed(1)}% and is now losing (${pct.toFixed(1)}%)` });
+  // The first of each keeps its plain key; a later one gets a number, so it is sent as new.
+  const nth = (k: string, n: number) => `${k}:${id}${n > 1 ? `:${n}` : ""}`;
+  if (m.gave) out.push({ key: nth("gave", m.gaves), kind: "guard", text: m.gaves > 1 ? `${m.name} has given back half its profit again: best so far ${m.peak.toFixed(1)}%, now ${pct.toFixed(1)}%` : `${m.name} has given back half its profit: it was up ${m.peak.toFixed(1)}%, now ${pct.toFixed(1)}%` });
+  if (m.flip) out.push({ key: nth("flip", m.flips), kind: "guard", text: `${m.name} was up ${m.peak.toFixed(1)}% and is now losing (${pct.toFixed(1)}%)` });
+  if (m.tip) out.push({ key: `trail:${id}`, kind: "guard", text: `${m.name} is up ${pct.toFixed(1)}%. Lock some in: in Bybit go to All Trading Bots, tap Trailing Stop under the bot and set ${TRAIL_PCT}%. Switch it on early, it does not remember an earlier high. Switched on now it would close at about ${signed((100 + pct) * (1 - TRAIL_PCT / 100) - 100)} if it turns, and that rises with each new high. A fast move can fill lower. It does not replace your Stop Loss. ${TRAIL_PCT}% is my guess from very few trades${id.startsWith("grid:") ? "" : ". If it is already on, ignore this: I can't see it without a Bot ID"}` });
+  if (m.on) out.push({ key: `trailon:${id}`, kind: "guard", text: `I can see the ${m.on.trail}% Trailing Stop on ${m.name.replace(/^(Your|The)/, (w: string) => w.toLowerCase())}.${m.on.at != null ? ` It would close the bot at about ${signed(m.on.at)} now, and that rises with each new high` : ""}` });
   return out;
 }
 // readable: can we tell this minute which bots without a Bot ID are open? at: the time in seconds.
@@ -84,8 +99,14 @@ export function guard(prev: Purse, now: Now[], readable = true, known: number[] 
     const was = prev[p.id] ?? (old ? prev[old] : { peak: 0, worst: 0, last: 0 });
     if (old) moved.add(old);
     // Two minutes in a row, so one odd reading while money moves can't raise a false alarm.
-    const m = purse[p.id] = { peak: Math.max(was.peak, Math.min(was.last, p.pct)), worst: Math.min(was.worst, Math.max(was.last, p.pct)), last: p.pct, name: p.name, gave: was.gave, flip: was.flip, ...(at ? { at } : {}) };
-    if (m.peak >= 5 && p.pct <= 0) m.flip = true; else if (m.peak >= 5 && p.pct <= m.peak / 2) m.gave = true;   // said once per bot, never again
+    const m: Dict = purse[p.id] = { peak: Math.max(was.peak, Math.min(was.last, p.pct)), worst: Math.min(was.worst, Math.max(was.last, p.pct)), last: p.pct, name: p.name, ...(at ? { at } : {}) };
+    // gave and flip hold the best profit at the last warning. Saved as true before 28 Dec.
+    for (const k of ["gave", "flip"]) if (was[k]) { m[k] = was[k] === true ? was.peak : was[k]; m[`${k}s`] = was[`${k}s`] ?? 1; }
+    const due = (k: string) => m.peak >= 5 && (!m[k] || m.peak >= m[k] + AGAIN);
+    const fire = (k: string) => { m[k] = m.peak; m[`${k}s`] = (m[`${k}s`] ?? 0) + 1; };
+    if (p.pct <= 0) { if (due("flip")) fire("flip"); } else if (p.pct <= m.peak / 2 && due("gave")) fire("gave");
+    if (was.tip) m.tip = was.tip; else if (!p.trail && m.peak >= TRAIL_AT && p.pct >= TRAIL_MIN) m.tip = true;
+    if (was.on) m.on = was.on; else if (p.trail) m.on = { trail: Number(p.trail.toFixed(2)), ...(p.trailAt != null ? { at: p.trailAt } : {}) };
     const said = new Set(old ? warnings(p.id, { ...was, name: p.name }, was.last).map((a) => a.key) : []);
     alerts.push(...warnings(p.id, m, p.pct).map((a) => (said.has(a.key) ? { ...a, silent: true } : a)));
   }
@@ -152,7 +173,7 @@ export function watch(prev: Purse, snap: Dict, now: number, getOut: string[] = [
   g.purse._pot = { ...pot, blind: b.blind };
   return { alerts: [...g.alerts, ...b.alerts], purse: g.purse, blind: list.flatMap((x) => x.trades.map((trade) => ({ trade, pct: x.pct, at: x.at }))) };
 }
-const ASK = "1. Set a stop: in Bybit tap TP/SL under the bot, Stop Loss 20%. 2. Tell me the coin: type it with the side, like BTC short. Or paste the Bot ID (bot Details page) and I can also see your range, stop and liquidation. Bybit does not tell me the coin, so I no longer guess";
+const ASK = "1. Set a stop: in Bybit go to All Trading Bots, tap TP/SL under the bot, switch Stop Loss from USDT to %, enter 20. No price needed. 2. Tell me the coin: type it with the side, like BTC short. Or paste the Bot ID (bot Details page) and I can also see your range, stop and liquidation. Bybit does not tell me the coin, so I no longer guess";
 export function evaluate(bots: Dict[], now: Date, extra: Dict = {}): Alert[] {
   const out: Alert[] = [], n = extra.fresh, days = extra.key_days_left;
   if (n && !n.unsure) {

@@ -316,7 +316,7 @@ def idea_text(i: int, d: dict) -> str:
     lines = [
         f"{i}. {icon} <b>{who}{d['coin']}: {side} grid</b> (score {d['score']})",
         f"Range <b>{_p(d['lo'])}</b> to <b>{_p(d['hi'])}</b> · <b>{d['grids']} grids</b> · <b>{d['leverage']}x</b> · <b>${d['investment']:,.0f}</b>",
-        f"Stop <b>{_p(d['stop'])}</b> · TP {_p(d['tp'])}, or close within {d['max_hold_h']}h",
+        f"Stop Loss <b>20%</b> (unit %) · Idea is wrong past {_p(d['stop'])} · TP {_p(d['tp'])}, or close within {d['max_hold_h']}h",
         f"Why: {d['why']}.",
     ]
     lines += [n for n in d.get("_notes", ()) if n]

@@ -182,11 +182,11 @@ def _take_idea(coin: str, side: str, opened: float | None = None) -> str:
         db.set_state(f"grid_idea:{d['id']}", json.dumps({**d, "taken": True}, default=float))
     except Exception as exc:                            # noqa: BLE001
         log.warning("could not mark the idea taken: %s", exc)
-    return f"This is {d.get('agent') or 'Quantcore'}'s idea. Its plan: stop {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
+    return f"This is {d.get('agent') or 'Quantcore'}'s idea. Its plan: wrong past {d['stop']:g}, take profit {d['tp']:g}, close within {d['max_hold_h']}h."
 
 
-STOP_STEPS = ("<b>Set a stop now:</b> in Bybit tap <b>TP/SL</b> under the bot, Stop Loss <b>20%</b>. "
-              "Bybit runs it while you sleep. I can't.")
+STOP_STEPS = ("<b>Set a stop now:</b> in Bybit go to <b>All Trading Bots</b>, tap <b>TP/SL</b> under the bot, "
+              "switch Stop Loss from USDT to <b>%</b>, enter <b>20</b>. No price needed. Bybit runs it while you sleep. I can't.")
 
 
 NAMED = re.compile(r"\s*\$?([A-Za-z0-9]{1,20}?)(?:/?USDT?)?[\s,]+(long|short)\s*[.!]?\s*$", re.I)
@@ -248,7 +248,9 @@ def bot_setup(b: dict) -> str:
            f"Price {mark:g} · P&L {100 * n('pnl_per'):+.2f}%"]
     trail, pct = n("trailing_stop_per"), n("stop_loss_per")
     has = [f"stop {stop:g}"] if stop else [f"stop at {100 * pct:g}% loss"] if pct else []
-    has += [f"trailing stop {100 * trail:g}%"] if trail else []
+    exit_eq, eq = n("trailing_stop_exit_equity"), n("equity")
+    at = f" (closes at about {100 * ((1 + n('pnl_per')) * exit_eq / eq - 1):+.1f}%)" if trail and exit_eq and eq else ""
+    has += [f"trailing stop {100 * trail:g}%{at}"] if trail else []
     has += [f"take profit {tp:g}"] if tp else []
     out.append(("Set in Bybit: " + ", ".join(has)) if has else "")
     if not (stop or pct or trail):
@@ -312,6 +314,64 @@ def _backup_details(c) -> None:
         c.rpc("telegram_backup_set", {"token": TELEGRAM_BOT_TOKEN, "chat": str(TELEGRAM_CHAT_ID)}).execute()
 
 
+BEDTIME_HOUR = 22                                  # on his clock (config.TRAVEL)
+BEDTIME_KEY = "bybit:bedtime"
+
+
+def bedtime(c=None, now: dt.datetime | None = None) -> tuple[str, str] | None:
+    """(night, message) once it is 10pm where he is. The message is "" when there is nothing to say.
+
+    None means not yet, already done tonight, or the account reading is old (tried again next minute;
+    health() is the one that says the watcher has stopped)."""
+    from zoneinfo import ZoneInfo
+    from config import home_tz
+    from triggers import db
+    now = now or dt.datetime.now(dt.timezone.utc)
+    local = now.astimezone(ZoneInfo(home_tz(now)))
+    night = local.date().isoformat()
+    if local.hour < BEDTIME_HOUR or db.get_state(BEDTIME_KEY) == night:
+        return None
+    c = c or _client()
+    if c is None:
+        return None
+    rows = c.table("bybit_state").select("snapshot,error,updated_at").eq("id", 1).execute().data
+    if not rows or rows[0].get("error") or now - _ts(rows[0]["updated_at"]) > dt.timedelta(minutes=STALE_MIN):
+        return None
+    snap = rows[0].get("snapshot") or {}
+    bare, hidden = [], []
+    for b in snap.get("bots") or []:
+        if b.get("closed"):
+            continue
+        coin = escape(str(b.get("symbol") or "").replace("USDT", ""))
+        name = f"{coin} {b.get('side') or ''}".strip() or f"bot {b.get('bot_id')}"
+        d = b.get("detail") or {}
+        if b.get("error"):
+            hidden.append(f"I can't see whether your {name} bot has a stop: Bybit won't show it to me.")
+        elif not any(float(d.get(k) or 0) for k in ("stop_loss_price", "stop_loss_per", "trailing_stop_per")):
+            bare.append(f"Your {name} bot has no Stop Loss and no Trailing Stop.")
+    fresh, m = snap.get("fresh"), snap.get("manual") or {}
+    if fresh:
+        coin = escape(str(m.get("symbol") or "").replace("USDT", ""))
+        name = f"your {coin} {escape(str(m.get('side') or ''))} bot" if coin else "your new bot"
+        if fresh.get("unsure"):
+            name = "your bots without a Bot ID"
+        hidden.append(f"I can't see whether {name} has a stop: I have no Bot ID. Check it in Bybit, "
+                      "or paste the Bot ID (bot Details page).")
+    elif snap.get("scan", "ok") != "ok" and snap.get("blind"):
+        hidden.append("I can't see whether your bots without a Bot ID have a stop.")
+    if not (bare or hidden):
+        return night, ""
+    fix = ["To set one: All Trading Bots, tap TP/SL under the bot, switch Stop Loss from USDT to <b>%</b>, enter <b>20</b>."] if bare else []
+    return night, "\n".join(["🌙 <b>Before bed</b>", *bare, *hidden, *fix])
+
+
+def _bedtime(c, send) -> None:
+    from triggers import db
+    due = bedtime(c)
+    if due and (not due[1] or send(due[1])):           # not sent means try again
+        db.set_state(BEDTIME_KEY, due[0])
+
+
 _last_health = 0.0
 
 
@@ -333,6 +393,10 @@ def relay() -> int:
         _await_bot(c, telegram.send_message)
     except Exception as exc:                            # noqa: BLE001 (alerts still go out)
         log.warning("bot setup message failed: %s", exc)
+    try:
+        _bedtime(c, telegram.send_message)
+    except Exception as exc:                            # noqa: BLE001 (alerts still go out)
+        log.warning("bedtime check failed: %s", exc)
     return send_alerts(telegram.send_message, c)
 
 

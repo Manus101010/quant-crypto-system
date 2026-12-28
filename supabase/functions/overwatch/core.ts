@@ -3,7 +3,7 @@
 // starting points: every read is logged and graded so they can be tuned (docs/OVERWATCH.md).
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
 type Dict = Record<string, any>;
-export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number | null; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number; cells?: number; lev?: number; stop?: number; tp?: number } };
+export type Trade = { id: string; symbol: string; side: "long" | "short"; mark: number; pnl: number; pnlPct: number; entry: number | null; liq: number; notional: number; equity: number; opened: number; grid?: { low: number; high: number; profit: number; open: number; fills: number; cells?: number; lev?: number; stop?: number; stopPct?: number; trail?: number; trailAt?: number; tp?: number } };
 export type Market = { m5: Bar[]; m15: Bar[]; h1: Bar[]; h4: Bar[] };
 export type Input = { trade: Trade; coin: Market; btc: Market; oi: { t: number; v: number }[]; btcOi: { t: number; v: number }[]; longShare: { t: number; v: number }[]; taker: { buy: number; sell: number; mins: number } | null; peakPnl: number; now: number };
 
@@ -136,6 +136,15 @@ export function clusters(bars: Bar[], oi: { t: number; v: number }[], price: num
   return all ? { below: top(true), above: top(false), belowShare: (100 * t(true)) / all } : null;
 }
 
+// What Bybit says about one grid bot. Percentages arrive as fractions (0.2 is 20%).
+export function gridOf(g: Dict): NonNullable<Trade["grid"]> {
+  const n = (k: string) => Number(g[k] || 0), eq = n("equity"), exit = n("trailing_stop_exit_equity"), trail = 100 * n("trailing_stop_per");
+  return { low: n("min_price"), high: n("max_price"), profit: n("grid_profit"), open: n("unrealised_pnl"), fills: n("arbitrage_num"), cells: n("cell_number") || undefined, lev: n("leverage") || undefined,
+    stop: n("stop_loss_price") || undefined, stopPct: 100 * n("stop_loss_per") || undefined, tp: n("take_profit_price") || undefined,
+    // Bybit's exit level is in money; this is the profit or loss on the bot when it gets there.
+    trail: trail || undefined, trailAt: trail && exit && eq ? 100 * ((1 + n("pnl_per")) * exit / eq - 1) : undefined };
+}
+
 export function analyse(i: Input) {
   const dir = i.trade.side === "long" ? 1 : -1, back = (x: number) => Math.exp(dir * x);
   const c5 = view(i.coin.m5, dir), c15 = view(i.coin.m15, dir), T = { m15: trend(c15), h1: trend(view(i.coin.h1, dir)), h4: trend(view(i.coin.h4, dir)) };
@@ -187,10 +196,27 @@ export function exits(raw: string, f: Dict, breaks: number, confirmed = true): s
   const loss = -f.pnlPct, o: string[] = [];
   if (loss >= MAX_LOSS) o.push(`you are down ${loss.toFixed(1)}%, past your own ${MAX_LOSS}% limit`);
   if (!confirmed) return o;
-  if (breaks >= 2 && loss >= 5) o.push(`${breaks} of the levels I gave you have broken`);
+  if (breaks >= 2 && loss >= BREAK_OUT) o.push(`${breaks} of the levels I gave you have broken`);
   if (raw === "ROLLING OVER" && loss >= 10) o.push("the turn against you is confirmed on the 15m and you are losing");
   if (f.hours >= 3 && loss >= 10) o.push(`it has been open ${span(f.hours)}, longer than your 1 to 3 hour trades, and it is losing`);
   return o;
+}
+// Two broken levels and a smaller loss is a warning, not yet a Get out (28 Dec: Get out on FIGHT at
+// 5.3% down, which never passed 8.3% down and was 8.3% up two hours later).
+export const BREAK_WARN = 5, BREAK_OUT = 10;
+export const broken = (pnlPct: number, breaks: number) => breaks >= 2 && -pnlPct >= BREAK_WARN && -pnlPct < BREAK_OUT;
+
+// Everything one read decides, apart from the two reads in a row that step() asks for.
+export function decide(mem: Dict | null | undefined, raw: string, f: Dict, pnl: number, lost: boolean, bounce: boolean) {
+  const breaks = pnl > 0 ? 0 : +(mem?.breaks ?? 0) + (lost ? 1 : 0);      // back in profit wipes the slate
+  const soft = broken(f.pnlPct, breaks) && !bounce;
+  const seen = (exits(raw, f, breaks).length > 0 || soft) && !bounce;
+  const reasons = exits(raw, f, breaks, seen && (mem?.state === "GET OUT" || !!mem?.exit_seen));
+  const held = !reasons.length && mem?.state === "GET OUT" && f.pnlPct <= -5;
+  let verdict = held ? "GET OUT" : temper(raw, f.pnlPct, reasons);
+  if (soft && rank[verdict] < rank["ROLLING OVER"]) verdict = "ROLLING OVER";
+  if (held) reasons.push("you are still losing and nothing has cleared since I said it");   // no more on, off, on, off
+  return { breaks, seen, reasons, verdict };
 }
 export const span = (h: number) => { const m = Math.round(h * 60); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
 // The chart can look fine while the trade is not: a loss of 10% is never "healthy".
@@ -206,15 +232,25 @@ export function step(m: Mem, raw: string, score: number): Mem & { changed: boole
 
 const px = (x: number) => (x >= 1000 ? Math.round(x).toLocaleString("en-US") : String(Number(x.toPrecision(4))));
 const pc = (x: number, n = 2) => `${x >= 0 ? "+" : ""}${x.toFixed(n)}%`;
+const short = (x: number) => String(Number(x.toFixed(2)));
+// The stops he has on the bot. Bybit takes a stop as a price or as a % loss, and Trailing Stop is its own button.
+function stops(g: Dict): string {
+  const o: string[] = [];
+  if (g.stop) o.push(`Stop ${px(g.stop)}`);
+  if (g.stopPct) o.push(`Stop Loss ${short(g.stopPct)}%`);
+  if (g.trail) o.push(`Trailing Stop ${short(g.trail)}%${g.trailAt != null ? `, closes at about ${pc(g.trailAt, 1)}` : ""}`);
+  return o.length ? o.join(". ") : "NO STOP LOSS SET";
+}
 // Backup wording, used whenever Claude can't or shouldn't write it.
 export function say(state: string, f: Dict, why: string): string {
   const L = f.side === "long", o: string[] = [];
   o.push(`${f.symbol} ${f.side}: ${state}${why ? ` (${why})` : ""}`);
   o.push(`P&L ${f.pnl >= 0 ? "+" : ""}${f.pnl.toFixed(2)} USDT (${pc(f.pnlPct)}), price ${px(f.price)}${f.giveBackPct >= 10 ? `, ${f.giveBackPct.toFixed(0)}% given back from the peak` : ""}`);
   if (f.hours != null) o.push(`Open ${span(f.hours)}`);
-  if (f.grid) { const g = f.grid; o.push(`Grid ${px(g.low)} to ${px(g.high)}${g.cells ? `, ${g.cells} grids` : ""}${g.lev ? `, ${g.lev}x` : ""}. ${g.stop ? `Stop ${px(g.stop)}` : "NO STOP LOSS SET"}${f.liq > 0 ? `, liquidation ${px(f.liq)}` : ""}`); }
+  if (f.grid) { const g = f.grid; o.push(`Grid ${px(g.low)} to ${px(g.high)}${g.cells ? `, ${g.cells} grids` : ""}${g.lev ? `, ${g.lev}x` : ""}. ${stops(g)}${f.liq > 0 ? `, liquidation ${px(f.liq)}` : ""}`); }
   if (f.exitReasons?.length) o.push(`My view: close it. Why: ${f.exitReasons.join("; ")}`);
   if (f.levelBroken) o.push(`The level I gave you is broken: a 15m candle closed ${L ? "below" : "above"} ${px(f.levelBroken)}`);
+  if (f.levelsBroken && !f.exitReasons?.length) o.push(`${f.levelsBroken} of the levels I gave you have broken. It becomes Get out at ${BREAK_OUT}% down`);
   const b = f.btc, r = f.rs;
   o.push(`Bitcoin ${px(b.price)}: ${pc(b.ch15)} in 15m, ${pc(b.ch1h)} in 1h. ${{ own: "Barely affecting this trade", bitcoin: "Driving this trade", mixed: "Partly affecting this trade", unknown: "Link not clear yet" }[b.driver as string]}`);
   o.push(`Relative strength ${r.verdict}: on Bitcoin's ${L ? "red" : "green"} candles (${pc(r.btcBad)}) it moved ${pc(r.coinBad)}`);
